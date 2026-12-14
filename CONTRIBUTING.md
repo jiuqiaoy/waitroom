@@ -43,7 +43,7 @@ node wait-word/tests/same-rules.mjs
 node --experimental-strip-types wait-word/tests/real-git.mjs
 
 claude plugin validate ./wait-loop
-claude plugin test     ./wait-loop            # 34 tests
+claude plugin test     ./wait-loop            # 61 tests
 node wait-loop/tests/same-rules.mjs
 
 claude plugin validate ./waitroom
