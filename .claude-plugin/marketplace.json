@@ -74,6 +74,11 @@
       "name": "wait-word",
       "source": "./wait-word",
       "description": "Guess a five-letter word split out of the identifiers in your own repo, while Claude works: six tries with /word, each letter marked. Read-only and offline. Skips vendor and generated files, and anything that looks like a key. Optional."
+    },
+    {
+      "name": "wait-loop",
+      "source": "./wait-loop",
+      "description": "Says on the status line when Claude runs the same Bash command and it fails three times in a row in one turn, with the count. Optional. It only reports, and it never blocks or stops a command."
     }
   ],
   "renames": {

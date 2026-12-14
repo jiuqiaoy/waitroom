@@ -1,7 +1,7 @@
 {
   "name": "wait-loop",
   "version": "0.1.0",
-  "description": "Says on the status line when Claude runs the same Bash command and it fails three times in a row in one turn. Optional. It only reports, and it never blocks or stops a command.",
+  "description": "Says on the status line when Claude runs the same Bash command and it fails three times in a row in one turn, with the count. Optional. It only reports, and it never blocks or stops a command.",
   "author": {
     "name": "coindef"
   },

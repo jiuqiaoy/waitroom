@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### wait-loop 0.1.0
+
+- **New optional room: say when Claude keeps re-running a failing command.** When Claude's own Bash command fails for the third time in a row in one turn, the status line says `npm test failed 3× this turn`, with the real command, and each further failure moves the count. A pass of that command clears it. Commands are the same when they match after trimming and collapsing whitespace. A failure is any exit other than 0, a `grep` that matches nothing included, by the same rules as bet-on-your-agent's `/call`, copied into `wait-loop/hooks/call-rules.ts` and checked against the original by `wait-loop/tests/same-rules.mjs`. A subagent's commands, a background command, and a command that never ran (said no to, blocked by a deny rule, or denied by a hook) never count. A long command is cut with `…` so the line fits 80 columns. The line stays up after the turn ends and clears when the next turn starts. It only reports: it never denies, stops or changes a command, and keeps no history. `/wait-loop off` and `/wait-loop on` turn it off and on, and off is kept across sessions. Anything else gets `/wait-loop on|off · reports repeated failing commands`. Installed on its own with `claude plugin install wait-loop@waitroom`. It is not in the `waitroom` bundle. With it, a full install reads `all 13 rooms ok` in `/waitroom doctor`, and the docs say so.
+
 ### bet-on-your-agent 0.9.1
 
 - **The `/call` usage line follows the other commands.** Anything other than `green` or `red` now gets `/call green|red · exit 0 is green, else red`, in the same style as the `/files` and `/clock` usage lines, instead of `usage: /call green|red`.

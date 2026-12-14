@@ -42,6 +42,13 @@ at once, mid-turn. When the turn ends, the line clears, and an unsolved word
 is one log line with the file and line it came from. When the repo gives no
 word, it sets no line.
 
+wait-loop does not take that row either. When Claude's own Bash command
+fails for the third time in a row in one turn, its status line names the
+command and the count, and each further failure moves the count. A pass of
+that command clears it. The line stays up after the turn ends and clears when
+the next main-loop turn starts. Until a command fails three times, it sets no
+line.
+
 ## The idea
 
 The cost of waiting on a coding agent is not boredom, it is context collapse. A

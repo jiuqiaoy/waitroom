@@ -68,7 +68,7 @@ every installed plugin that carries a hooks module, whoever made it.
 
 `/waitroom doctor` is a local, read-only check that the installed rooms
 look healthy. When they do, it prints one line such as
-`all 12 rooms ok · claude 2.1.319` for a full install. It counts only
+`all 13 rooms ok · claude 2.1.319` for a full install. It counts only
 enabled rooms and not the `waitroom` bundle. On Claude Code 2.1.323 and
 later, a room that still stacks the status row prints one line with a
 command you can copy to update it. The command is not run for you. See the

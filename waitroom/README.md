@@ -25,7 +25,7 @@ At the prompt, run:
 When the installed rooms look healthy, it prints one line, with the room count and the Claude Code version, for example:
 
 ```
-all 12 rooms ok · claude 2.1.319
+all 13 rooms ok · claude 2.1.319
 ```
 
 That is a full install. The count leaves out the `waitroom` bundle itself, any room turned off or missing in `enabledPlugins`, and any room whose install folder is gone. If the settings can't be read, every installed room counts.

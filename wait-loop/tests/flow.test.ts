@@ -254,6 +254,19 @@ test('a background command is not counted', async ($, on) => {
   expect(line()).toBeUndefined()
 })
 
+test('a background run of a failing command neither counts nor starts the count again', async ($, on) => {
+  const { line, state } = engineBottom(on)
+  await start($)
+  await begin($, 'turn-1')
+  await times(2, () => bash($, 'npm test'))
+  state.answers['npm test'] = ANSWERS['npm run e2e']
+  await bash($, 'npm test', { run_in_background: true })
+  expect(line()).toBeUndefined()
+  state.answers['npm test'] = ANSWERS['npm test']
+  await bash($, 'npm test')
+  expect(line()).toBe('npm test failed 3× this turn')
+})
+
 test('the line stays up after Claude stops, and goes when the next turn starts; the count starts again', async ($, on) => {
   const { line, logged } = engineBottom(on)
   await start($)
