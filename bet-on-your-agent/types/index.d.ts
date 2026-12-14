@@ -106,6 +106,13 @@ export type TurnRecord = {
   filesBet?: FilesBet
   /** The turn's `/clock` bet and its result; absent when there was none, and on an interrupted turn. */
   clockBet?: ClockBet
+  /**
+   * The turn's `/call` bet and its result.
+   *
+   * Absent when there was none, on a turn where Claude ran no Bash command
+   * with a known exit, and on an interrupted turn.
+   */
+  greenBet?: GreenBet
 }
 
 /**
@@ -131,6 +138,22 @@ export type FilesBet = {
 export type ClockBet = {
   saidMs: number
   tookMs: number
+  hit: boolean
+}
+
+/** How a Bash command exited, as `/call` names it: `green` for exit 0, `red` for anything else. */
+export type ExitColor = 'green' | 'red'
+
+/**
+ * A `/call` bet (bet-green) and how it came out, kept on the turn's record.
+ *
+ * `said` is the color bet on. `last` is how Claude's last Bash command of
+ * the turn exited, of those that ran with a known exit. `hit` is whether
+ * the two are the same.
+ */
+export type GreenBet = {
+  said: ExitColor
+  last: ExitColor
   hit: boolean
 }
 
@@ -238,6 +261,24 @@ export type OpenBet = {
   startedAt?: number
   /** The time this turn's `/clock` bet names, in milliseconds; absent until one is placed. */
   clockSaidMs?: number
+  /** The color this turn's `/call` bet names; absent until one is placed. */
+  callSaid?: ExitColor
+  /**
+   * Claude's own Bash calls this turn that have started and were not refused.
+   *
+   * `/call` takes no bet while this is above 0. A call counts from its start,
+   * so no bet goes in while a command runs. A call that turns out not to have
+   * run (a hook denied it, the person said no, a deny rule matched) takes its
+   * count back. A subagent's calls are not counted.
+   */
+  callBashStarted?: number
+  /**
+   * How the last of Claude's own Bash commands to finish this turn exited.
+   *
+   * Only a command that ran with a known exit sets it: not one that was
+   * refused, one moved to the background, or a subagent's. Absent until one has.
+   */
+  callLast?: ExitColor
 }
 
 declare module 'claude-code' {
@@ -286,6 +327,8 @@ declare module 'claude-code' {
       pendingFilesBet: string[] | null
       /** A `/clock` bet placed between turns, in milliseconds, taken up by the next main turn; null when none waits. */
       pendingClockBet: number | null
+      /** A `/call` bet placed between turns, taken up by the next main turn; null when none waits. */
+      pendingCallBet: ExitColor | null
     }
   }
 }

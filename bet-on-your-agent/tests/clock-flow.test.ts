@@ -138,7 +138,7 @@ test('/clock is registered to run while a turn is in flight, beside /files', asy
     argumentHint: '<time>',
     immediate: true,
   })
-  expect((registered as { name: string }[]).map(one => one.name)).toEqual(['bet', 'bet-recap', 'files', 'clock'])
+  expect((registered as { name: string }[]).map(one => one.name)).toEqual(['bet', 'bet-recap', 'files', 'clock', 'call'])
 })
 
 test('no bet: nothing is printed and the record has no clock entry', async ($, on) => {
