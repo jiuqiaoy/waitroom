@@ -42,6 +42,10 @@ claude plugin test     ./wait-word            # 38 tests
 node wait-word/tests/same-rules.mjs
 node --experimental-strip-types wait-word/tests/real-git.mjs
 
+claude plugin validate ./wait-loop
+claude plugin test     ./wait-loop            # 34 tests
+node wait-loop/tests/same-rules.mjs
+
 claude plugin validate ./waitroom
 claude plugin test     ./waitroom             # 39 tests
 ```
@@ -142,6 +146,7 @@ wait-cards/                   one flashcard per wait · separate install
 wait-focus/                   touched or not, for up to three paths · separate install
 wait-chore/                   oldest TODO per wait, and a merged-branch suggestion · separate install
 wait-word/                    a five-letter word from your repo to guess per wait · separate install
+wait-loop/                    a command that failed three times in a row this turn · separate install
 wait-review-opencode/         unpublished OpenCode prototype
 bet-on-your-agent-opencode/   unpublished OpenCode prototype
 ```
