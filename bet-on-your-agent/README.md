@@ -283,6 +283,52 @@ The result is saved with the turn in the same bet history. The confidence
 score, the file-count question, the duration bonus question and `/bet` don't
 change.
 
+## Bet on your last command
+
+`/call` bets on whether the last command Claude runs this turn passes. Say
+`green` for a command that exits 0, or `red` for one that doesn't. Case
+doesn't matter. The command runs mid-turn and doesn't interrupt Claude:
+
+```
+/call green
+call set · green · revealed when Claude stops
+```
+
+Bets stay open until Claude starts its first Bash command of the turn. Until
+then, a new `/call` replaces the old bet. Bets close when that command
+starts, not when it ends, so you can't bet while it runs. After that, `/call`
+replies `bets closed · Claude already ran a command`. A `/call` typed between
+turns is the bet for the next turn.
+
+When the turn stops, one line scores the bet against the last command to
+finish:
+
+```
+call hit · said green · last Bash green
+call miss · said green · last Bash red
+```
+
+Only Claude's own Bash commands count, not a subagent's. A command also has
+to have run. If a plugin's hook denied it, you said no at the permission
+prompt, a permission rule blocked it, or a `PreToolUse` hook in your settings
+blocked it, it doesn't count and doesn't close bets. Exit 0 is green. Any
+other exit is red, and so is a command that errored or was interrupted. A `grep` that finds nothing exits 1, so it is red, even though
+Claude Code doesn't show it as an error. A command sent to the background
+closes bets but can't decide the bet, because it hasn't exited yet.
+
+If no command counted this turn, the line is `no Bash this turn · no score`.
+If you interrupt the turn, or the turn ends on an API error or quota limit,
+the line is `turn interrupted · no score`. It is printed once, even when a
+`/clock` bet is voided too. Either way the bet isn't scored and doesn't carry
+over to the next turn. With no bet, nothing is printed.
+
+Anything other than `green` or `red` gets `usage: /call green|red`, and any
+bet already placed stays.
+
+The result is saved with the turn in the same bet history. Other bets don't
+change. It reads only what Claude Code reports about each command and makes
+no network call.
+
 ## Commands
 
 | Command | What it does |
@@ -291,6 +337,7 @@ change.
 | `/bet-recap` | A shareable, plain-text recap card for this session, sized to fit the terminal it is printed in; in your first week, also where the badges and extras are |
 | `/files <path> [path] [path]` | Bets on which files Claude changes this turn, revealed when it stops. Runs mid-turn |
 | `/clock <time>` | Bets on how long Claude takes this turn, revealed when it stops. Runs mid-turn |
+| `/call <green\|red>` | Bets on whether Claude's last command this turn passes, revealed when it stops. Runs mid-turn |
 
 ## Settings
 
@@ -330,11 +377,17 @@ or can't be read as it is, and every turn shows `couldn't save that turn` until
 you fix or delete that file by hand. Installed from GitHub
 (`coindef/waitroom`), the plugin repairs that file itself.
 
+`/call` knows a command was refused before it ran by the words Claude Code
+uses for it: you said no at the permission prompt, a permission rule blocked
+it, or a `PreToolUse` hook in your settings blocked it. Those words were
+checked on Claude Code 2.1.319 and 2.1.346. A refusal worded any other way
+counts as a command that failed: red.
+
 ## Developing
 
 ```
 claude plugin validate .     # manifest and hooks, as the engine reads them
-claude plugin test .         # 336 tests
+claude plugin test .         # 402 tests
 ```
 
 The scoring lives in `hooks/bet.ts` with no engine dependency and is tested
@@ -345,7 +398,9 @@ call back out of the record. bet-files' rules live in `hooks/files.ts`, tested
 in `tests/files.test.ts`, and `tests/files-flow.test.ts` runs `/files` through
 the engine. bet-clock's rules live in `hooks/clock.ts`, tested in
 `tests/clock.test.ts`, and `tests/clock-flow.test.ts` runs `/clock` through
-the engine.
+the engine. bet-green's rules live in `hooks/call.ts`, tested in
+`tests/call.test.ts`, and `tests/call-flow.test.ts` runs `/call` through the
+engine.
 
 ## The first minute
 

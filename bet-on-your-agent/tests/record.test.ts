@@ -361,3 +361,57 @@ test('a files entry that is not a bet is left off its call, and the turn still r
   expect(view.calls).toHaveLength(bad.length)
   expect(view.calls.every(call => call.files === undefined)).toBe(true)
 })
+
+test('a turn with a /call bet reads back its green entry, as a copy', async () => {
+  const greenBet = { said: 'green' as const, last: 'red' as const, hit: false }
+  const records = [
+    turn(),
+    turn({ greenBet }),
+    turn({ greenBet: { said: 'red', last: 'red', hit: true } }),
+    turn({ greenBet: { said: 'green', last: 'green', hit: true } }),
+    turn({ greenBet: { said: 'red', last: 'green', hit: false } }),
+  ]
+  const view = betRecordOf(records)
+
+  expect(view.calls[0]?.green).toBeUndefined()
+  expect(view.calls[0] !== undefined && 'green' in view.calls[0]).toBe(false)
+  expect(view.calls[1]?.green).toStrictEqual(greenBet)
+  expect(view.calls[2]?.green).toStrictEqual({ said: 'red', last: 'red', hit: true })
+  expect(view.calls[3]?.green).toStrictEqual({ said: 'green', last: 'green', hit: true })
+  expect(view.calls[4]?.green).toStrictEqual({ said: 'red', last: 'green', hit: false })
+  const handedBack = view.calls[1]?.green
+  if (handedBack !== undefined) handedBack.hit = true
+  expect(greenBet.hit).toBe(false)
+  expect(records[1]?.greenBet).toStrictEqual({ said: 'green', last: 'red', hit: false })
+  // Anything stored beside the three is left behind.
+  const extra = betRecordOf([turn({ greenBet: { said: 'red', last: 'red', hit: true, note: 'x' } } as never)])
+  expect(extra.calls[0]?.green).toStrictEqual({ said: 'red', last: 'red', hit: true })
+  // Out of the store it reads the same, and the calibration does not move for it.
+  expect(await readBetRecord(storeOf({ turns: records }).$)).toStrictEqual(betRecordOf(records))
+  expectReportNumbers(view, records)
+})
+
+test('a green entry that is not a bet is left off its call, and the turn still reads', async () => {
+  const bad = [
+    null,
+    'green',
+    true,
+    ['green', 'green', true],
+    {},
+    { said: 'green', last: 'green' },
+    { said: 'green', hit: true },
+    { last: 'green', hit: true },
+    { said: 'GREEN', last: 'green', hit: true },
+    { said: 'green', last: 'Red', hit: false },
+    { said: 'yellow', last: 'green', hit: false },
+    { said: 'green', last: 0, hit: false },
+    { said: 'green', last: null, hit: false },
+    { said: 'green', last: 'green', hit: 'yes' },
+    { said: 'green', last: 'green', hit: 1 },
+  ]
+  const view = betRecordOf(bad.map(greenBet => turn({ greenBet } as never)))
+
+  expect(view.calls).toHaveLength(bad.length)
+  expect(view.calls.every(call => call.green === undefined)).toBe(true)
+  expect(view.recorded).toBe(bad.length)
+})

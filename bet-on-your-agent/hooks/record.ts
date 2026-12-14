@@ -9,7 +9,7 @@
  * module's own read (`loadTurns` and `turnsToShow` in register.tsx).
  */
 
-import type { ClockBet, FilesBet, Rank, TurnRecord } from '../types'
+import type { ClockBet, ExitColor, FilesBet, GreenBet, Rank, TurnRecord } from '../types'
 import type { CalibrationRow } from './bet'
 import { isCalibrating, report } from './bet'
 import { MAX_CLOCK_MS, MIN_CLOCK_MS } from './clock'
@@ -31,6 +31,12 @@ export type BetCall = {
   files?: FilesBet
   /** The turn's `/clock` bet (bet-clock) and how it came out; absent when there was none, and on an interrupted turn. */
   clock?: ClockBet
+  /**
+   * The turn's `/call` bet (bet-green) and how it came out; absent when there
+   * was none, on a turn with no Bash command to score it on, and on an
+   * interrupted turn.
+   */
+  green?: GreenBet
 }
 
 /**
@@ -94,10 +100,23 @@ const clockOf = (one: TurnRecord): ClockBet | undefined => {
   return { saidMs, tookMs, hit }
 }
 
+const isExitColor = (value: unknown): value is ExitColor => value === 'green' || value === 'red'
+
+/** A copy of the stored `/call` bet, or undefined when it is missing or not that shape. */
+const greenOf = (one: TurnRecord): GreenBet | undefined => {
+  const stored: unknown = one.greenBet
+  if (typeof stored !== 'object' || stored === null) return undefined
+  const { said, last, hit } = stored as Record<string, unknown>
+  if (!isExitColor(said) || !isExitColor(last) || typeof hit !== 'boolean') return undefined
+
+  return { said, last, hit }
+}
+
 const callOf = (one: TurnRecord): BetCall => {
   const outcome = outcomeOf(one)
   const files = filesOf(one)
   const clock = clockOf(one)
+  const green = greenOf(one)
 
   return {
     turnId: one.turnId,
@@ -106,6 +125,7 @@ const callOf = (one: TurnRecord): BetCall => {
     ...(outcome === undefined ? {} : { outcome }),
     ...(files === undefined ? {} : { files }),
     ...(clock === undefined ? {} : { clock }),
+    ...(green === undefined ? {} : { green }),
   }
 }
 

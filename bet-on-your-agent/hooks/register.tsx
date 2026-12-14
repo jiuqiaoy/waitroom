@@ -10,8 +10,10 @@ import type {
   ClockBet,
   DailyChallengeRecord,
   DailyGuess,
+  ExitColor,
   FileBucket,
   FilesBet,
+  GreenBet,
   LastVerdict,
   OpenBet,
   TurnRecord,
@@ -69,6 +71,18 @@ import {
   undoVerdict,
   VERDICT_CHROME,
 } from './bet'
+import type { BashRan } from './call'
+import {
+  bashDidRun,
+  bashOutcome,
+  CALL_CLOSED_LINE,
+  CALL_USAGE,
+  callAcceptedLine,
+  callRevealLine,
+  NO_BASH_LINE,
+  parseCallBet,
+  scoreCallBet,
+} from './call'
 import {
   CLOCK_CLOSED_LINE,
   CLOCK_USAGE,
@@ -140,6 +154,11 @@ const pendingClockBet = atom(
   { plugin: 'bet-on-your-agent', key: 'pendingClockBet' } as const,
   null as number | null,
 )
+/** A `/call` bet placed between turns, for the next main turn to take up. */
+const pendingCallBet = atom(
+  { plugin: 'bet-on-your-agent', key: 'pendingCallBet' } as const,
+  null as ExitColor | null,
+)
 /** When this session began, for the recap card's "this session" when it has no id. */
 const sessionStartedAt = atom(
   { plugin: 'bet-on-your-agent', key: 'sessionStartedAt' } as const,
@@ -186,6 +205,7 @@ const turnStamp = (one: TurnRecord): string =>
     one.sessionId ?? '',
     one.filesBet === undefined ? '' : JSON.stringify(one.filesBet),
     one.clockBet === undefined ? '' : JSON.stringify(one.clockBet),
+    one.greenBet === undefined ? '' : JSON.stringify(one.greenBet),
   ].join('\u001f')
 
 const sameHistory = (left: readonly TurnRecord[], right: readonly TurnRecord[]): boolean => {
@@ -644,6 +664,109 @@ const placeClockBet = async ($: EngineInterface, args: unknown): Promise<string>
 }
 
 /**
+ * This turn's `/call` bet, scored against how Claude's last command exited
+ * and printed. Undefined when there was none, when no command ran with a
+ * known exit, and on an interrupted turn, which says it scores nothing.
+ * `isInterruptLogged` is set when the `/clock` bet already printed that line
+ * for this turn, so it is printed once. Never throws: a turn always ends, and its
+ * record is still written.
+ */
+const settleCallBet = (
+  $: EngineInterface,
+  bet: OpenBet,
+  e: { isAborted: boolean; reason?: string },
+  isInterruptLogged: boolean,
+): GreenBet | undefined => {
+  if (bet.callSaid === undefined) return undefined
+  try {
+    if (isClockVoided(e)) {
+      if (!isInterruptLogged) $.ui.log(INTERRUPTED_LINE)
+
+      return undefined
+    }
+    if (bet.callLast === undefined) {
+      $.ui.log(NO_BASH_LINE)
+
+      return undefined
+    }
+    const result = scoreCallBet(bet.callSaid, bet.callLast)
+    $.ui.log(callRevealLine(result, lastColumns ?? DEFAULT_COLUMNS))
+
+    return result
+  } catch {
+    return undefined
+  }
+}
+
+/** One `/call`: the reply, and the bet placed, replaced or left as it was. */
+const placeCallBet = async ($: EngineInterface, args: unknown): Promise<string> => {
+  const isBusy = await read($, busy)
+  const bet = await read($, open)
+  if (isBusy && (bet.callBashStarted ?? 0) > 0) return CALL_CLOSED_LINE
+  const said = parseCallBet(args)
+  if (said === undefined) return CALL_USAGE
+  // Between turns the bet waits for the next one.
+  if (!isBusy) {
+    await update($, pendingCallBet, () => said)
+
+    return callAcceptedLine(said)
+  }
+  // Checked again as the bet is written: a command may have started since.
+  let isLate = false
+  await update($, open, now => {
+    isLate = (now.callBashStarted ?? 0) > 0
+
+    return isLate ? now : { ...now, callSaid: said }
+  })
+
+  return isLate ? CALL_CLOSED_LINE : callAcceptedLine(said)
+}
+
+/**
+ * One of Claude's own Bash calls is starting: `/call` closes now, not when
+ * the command ends, so no bet goes in while it runs. Answers the turn it was
+ * counted on, or undefined when the count could not be written. Between
+ * turns the count lands on a turn already settled, and changes nothing: the
+ * next turn starts from none. Never throws: the call goes on as it would
+ * without the bet.
+ */
+const startCallBash = async ($: EngineInterface): Promise<string | undefined> => {
+  try {
+    let turnId: string | undefined
+    await update($, open, bet => {
+      turnId = bet.turnId
+
+      return { ...bet, callBashStarted: (bet.callBashStarted ?? 0) + 1 }
+    })
+
+    return turnId
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * That call came back, on the turn it was counted on. One that did not run
+ * gives its count back, which reopens bets when no other one is counted. One
+ * that ran with a known exit is now the turn's last command. Never throws,
+ * and leaves the result as it was.
+ */
+const endCallBash = async ($: EngineInterface, turnId: string, ran: BashRan) => {
+  try {
+    const didRun = bashDidRun(ran)
+    const outcome = bashOutcome(ran)
+    await update($, open, bet => {
+      if (bet.turnId !== turnId) return bet
+      if (!didRun) return { ...bet, callBashStarted: Math.max(0, (bet.callBashStarted ?? 0) - 1) }
+
+      return outcome === undefined ? bet : { ...bet, callLast: outcome }
+    })
+  } catch {
+    // Read as a call that never came back: bets stay closed, and the last command stands.
+  }
+}
+
+/**
  * Counts one tool call on the open main turn, whichever tool and whether or
  * not it was denied — the bonus question asks "how many", not "how many that
  * ran". The caller leaves out a call that carries an agentId: that call is a
@@ -847,6 +970,16 @@ export const register: Register = (on, options) => {
     } catch {
       // The same: /files and the rest of the start are left as they were.
     }
+    try {
+      await $.command.register({
+        name: 'call',
+        description: "Bet on whether Claude's last command passes",
+        argumentHint: '<green|red>',
+        immediate: true,
+      })
+    } catch {
+      // The same: /files, /clock and the rest of the start are left as they were.
+    }
     if (config.autoOpen) void $.ui.open({ id: PANE, title: 'Bet on your agent' }).catch(() => undefined)
     // Guarded: session.start fires again on every hot reload while $.state
     // survives it, so an unconditional write would move "this session" to
@@ -865,6 +998,8 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'files' }, async ($, e) => ({ text: await placeFilesBet($, e.args) }))
 
   on('command.run', { command: 'clock' }, async ($, e) => ({ text: await placeClockBet($, e.args) }))
+
+  on('command.run', { command: 'call' }, async ($, e) => ({ text: await placeCallBet($, e.args) }))
 
   on('command.run', { command: 'bet' }, async $ => {
     void $.ui.open({ id: PANE, title: 'Bet on your agent' }).catch(() => undefined)
@@ -935,8 +1070,12 @@ export const register: Register = (on, options) => {
 
   // A failed command can still have written files, so only a denied one is skipped.
   // A subagent's shell counts here too: the question is how many files the turn touches.
+  // /call reads only Claude's own commands: each one closes bets as it
+  // starts, and the last one to finish with a known exit decides the bet.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const callTurn = e.agentId === undefined ? await startCallBash($) : undefined
     const ran = await next(e)
+    if (callTurn !== undefined) await endCallBash($, callTurn, ran)
     if (!ran.deny) await noteWorktreeFiles($)
 
     return ran
@@ -972,11 +1111,13 @@ export const register: Register = (on, options) => {
       !isFirstWeek && dailyLog !== undefined && challengeFor(dailyLog, today) === undefined
         ? dailyChallengeDimFor(today)
         : undefined
-    // A `/files` or `/clock` bet placed between turns is this turn's.
+    // A `/files`, `/clock` or `/call` bet placed between turns is this turn's.
     const waitingFiles = await read($, pendingFilesBet)
     if (waitingFiles !== null) await update($, pendingFilesBet, () => null)
     const waitingClock = await read($, pendingClockBet)
     if (waitingClock !== null) await update($, pendingClockBet, () => null)
+    const waitingCall = await read($, pendingCallBet)
+    if (waitingCall !== null) await update($, pendingCallBet, () => null)
     // The betting window opens here and closes when the turn lands.
     await update($, open, () => ({
       turnId: e.turnId,
@@ -988,6 +1129,7 @@ export const register: Register = (on, options) => {
       ...(dailyDim === undefined ? {} : { dailyChallengeDim: dailyDim }),
       ...(waitingFiles === null ? {} : { filesBet: waitingFiles }),
       ...(waitingClock === null ? {} : { clockSaidMs: waitingClock }),
+      ...(waitingCall === null ? {} : { callSaid: waitingCall }),
     }))
     await update($, busy, () => true)
     // A new turn's own questions take over the band; the last verdict is
@@ -1043,6 +1185,8 @@ export const register: Register = (on, options) => {
     const sessionId = await sessionIdOf($)
     const filesBet = isThisTurn ? await settleFilesBet($, bet) : undefined
     const clockBet = isThisTurn ? settleClockBet($, bet, e) : undefined
+    // When the turn scores nothing, a `/clock` bet has already said so.
+    const greenBet = isThisTurn ? settleCallBet($, bet, e, bet.clockSaidMs !== undefined) : undefined
     const record: TurnRecord = {
       turnId: e.turnId,
       at: await $.clock.now(),
@@ -1063,6 +1207,7 @@ export const register: Register = (on, options) => {
       ...(bonusActual === undefined ? {} : { bonusActual }),
       ...(filesBet === undefined ? {} : { filesBet }),
       ...(clockBet === undefined ? {} : { clockBet }),
+      ...(greenBet === undefined ? {} : { greenBet }),
     }
     const before = await loadTurns($)
     // A failed read is not an empty history. Skip this turn's record — and
