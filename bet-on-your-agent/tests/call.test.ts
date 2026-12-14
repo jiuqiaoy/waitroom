@@ -84,7 +84,7 @@ const RULE_DENIED = 'Permission to use Bash with command cat /etc/hostname has b
 const errored = (text: string) => ({ ref: 6, isError: true as const, result: `Error: ${text}`, text })
 
 test('the screen lines are the ones issue #134 locked', () => {
-  expect(CALL_USAGE).toBe('usage: /call green|red')
+  expect(CALL_USAGE).toBe('/call green|red · exit 0 is green, else red')
   expect(callAcceptedLine('green')).toBe('call set · green · revealed when Claude stops')
   expect(callAcceptedLine('red')).toBe('call set · red · revealed when Claude stops')
   expect(CALL_CLOSED_LINE).toBe('bets closed · Claude already ran a command')
@@ -205,6 +205,25 @@ test("a call a PreToolUse hook in the user's settings blocked did not run", () =
   expect(bashOutcome(blocked)).toBeUndefined()
   // A command that printed those words and failed is still a failure.
   expect(bashOutcome(exitError(1, 'PreToolUse:Bash hook error'))).toBe('red')
+})
+
+
+test('a PreToolUse hook that denies with JSON, with or without a reason, did not run', () => {
+  // Captured live on 2.1.319 and 2.1.346: a hook answering permissionDecision deny.
+  // With a reason it is the hook's own text; without one, Blocked by hook.
+  for (const said of ['PreToolUse:Bash hook error: no shell for you today', 'PreToolUse:Bash hook error: Blocked by hook']) {
+    const blocked = { isError: true, result: `Error: ${said}`, text: said }
+    expect(isRefusal(blocked)).toBe(true)
+    expect(bashDidRun(blocked)).toBe(false)
+    expect(bashOutcome(blocked)).toBeUndefined()
+  }
+})
+
+test('the hook prefix counts only at the start of the error text', () => {
+  // Dropping the ^ anchor would read a command that failed after printing those words as refused.
+  expect(isRefusal(exitError(1, 'PreToolUse:Bash hook error: no shell for you today'))).toBe(false)
+  expect(bashOutcome(exitError(1, 'PreToolUse:Bash hook error: no shell for you today'))).toBe('red')
+  expect(isRefusal(errored('see the log: PreToolUse:Bash hook error: x'))).toBe(false)
 })
 
 test('a refusal is read off the text, or off the stored error when there is no text', () => {

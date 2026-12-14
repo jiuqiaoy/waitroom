@@ -10,7 +10,7 @@
 import type { ExitColor, GreenBet } from '../types'
 import { columnsOf, cutTo, DEFAULT_COLUMNS, lineBudget, LOG_LEAD } from './files'
 
-export const CALL_USAGE = 'usage: /call green|red'
+export const CALL_USAGE = '/call green|red · exit 0 is green, else red'
 
 export const CALL_CLOSED_LINE = 'bets closed · Claude already ran a command'
 

@@ -312,8 +312,9 @@ Only Claude's own Bash commands count, not a subagent's. A command also has
 to have run. If a plugin's hook denied it, you said no at the permission
 prompt, a permission rule blocked it, or a `PreToolUse` hook in your settings
 blocked it, it doesn't count and doesn't close bets. Exit 0 is green. Any
-other exit is red, and so is a command that errored or was interrupted. A `grep` that finds nothing exits 1, so it is red, even though
-Claude Code doesn't show it as an error. A command sent to the background
+other exit is red, and so is a command that errored or was
+interrupted. A `grep` that finds nothing exits 1, so it is red, even
+though Claude Code doesn't show it as an error. A command sent to the background
 closes bets but can't decide the bet, because it hasn't exited yet.
 
 If no command counted this turn, the line is `no Bash this turn · no score`.
@@ -322,8 +323,8 @@ the line is `turn interrupted · no score`. It is printed once, even when a
 `/clock` bet is voided too. Either way the bet isn't scored and doesn't carry
 over to the next turn. With no bet, nothing is printed.
 
-Anything other than `green` or `red` gets `usage: /call green|red`, and any
-bet already placed stays.
+Anything other than `green` or `red` gets the usage line, `/call green|red · exit 0 is green, else red`,
+and any bet already placed stays.
 
 The result is saved with the turn in the same bet history. Other bets don't
 change. It reads only what Claude Code reports about each command and makes
@@ -387,7 +388,7 @@ counts as a command that failed: red.
 
 ```
 claude plugin validate .     # manifest and hooks, as the engine reads them
-claude plugin test .         # 402 tests
+claude plugin test .         # 404 tests
 ```
 
 The scoring lives in `hooks/bet.ts` with no engine dependency and is tested
