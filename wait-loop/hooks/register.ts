@@ -10,7 +10,8 @@ const DISABLED_KEY = 'disabled'
  * Memory for one `register` call, passed to the top-level helpers because
  * `$` may only be handed to one. `count` is this turn's, and goes when the
  * next main-loop turn starts. `isOff` is undefined until the store is read.
- * `columns` is the width a `/wait-loop` reply was last drawn at.
+ * `columns` is the width a `/wait-loop` reply was last drawn at. Until one
+ * is, the line fits loop.ts's DEFAULT_COLUMNS.
  */
 type Memory = { count: LoopCount; isOff: boolean | undefined; columns: number | undefined }
 

@@ -2,8 +2,9 @@
  * wait-loop through the engine: Claude's own Bash calls counted per command,
  * the status line set at the third failure in a row, kept after Claude stops
  * and cleared when the next turn starts, and `/wait-loop on|off`. Each
- * command comes back in the shape Claude Code 2.1.319 and 2.1.346 gave live.
- * Nothing is run, fetched or sent to a model.
+ * command comes back in the shape Claude Code 2.1.319 and 2.1.346 gave live,
+ * except ODD_SHAPES, which no session gave. Nothing is run, fetched or sent
+ * to a model.
  *
  * Requires `claude plugin test`.
  */
@@ -13,6 +14,9 @@ import type { Engine } from 'claude-code/testing'
 import { expect, test } from 'claude-code/testing'
 
 import { OFF_LINE, ON_LINE, USAGE } from '../hooks/loop'
+
+/** Any control character, Unicode category Cc. */
+const CONTROL = /\p{Cc}/u
 
 const ROOT = '/repo'
 
@@ -46,6 +50,8 @@ const ANSWERS: Record<string, unknown> = {
     result: { stdout: '', stderr: '', interrupted: false, returnCodeInterpretation: 'No matches found' },
     text: '(Bash completed with no output)',
   },
+  // Interrupted while it ran, as bet-on-your-agent's tests have it: not an error, but not exit 0.
+  'sleep 30': { result: { stdout: '', stderr: '', interrupted: true } },
   // Run in the background: still running when its call comes back.
   'npm run e2e': {
     result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bdyqblyy6' },
@@ -59,9 +65,21 @@ const ANSWERS: Record<string, unknown> = {
   'echo JSONDENY': refused('PreToolUse:Bash hook error: Blocked by hook'),
 }
 
+/** Results of a shape the rules do not know. No session gave them; each decides nothing. */
+const ODD_SHAPES: unknown[] = [
+  { result: { stdout: '', stderr: '', interrupted: 'yes' } },
+  { result: { stdout: '', stderr: '', interrupted: 1 } },
+  { result: { stdout: '', stderr: '' } },
+  { result: [] },
+  { result: 5 },
+  { result: null },
+]
+
+const LONG = `npx jest --runInBand ${'src/features/billing/'.repeat(4)}invoice.test.ts`
+
 const engineBottom = (on: On, entries: Record<string, unknown> = {}) => {
   const data: Record<string, unknown> = { ...entries }
-  const state = { answers: { ...ANSWERS } as Record<string, unknown>, failStore: false }
+  const state = { answers: { ...ANSWERS } as Record<string, unknown>, failStore: false, failStatus: false }
   const said: (string | undefined)[] = []
   const logged: string[] = []
   const registered: unknown[] = []
@@ -79,6 +97,7 @@ const engineBottom = (on: On, entries: Record<string, unknown> = {}) => {
     return { value: undefined }
   })
   on('ui.status', ($, e) => {
+    if (state.failStatus) throw new Error('no status line to draw on')
     said.push(e.text)
 
     return { value: undefined }
@@ -127,8 +146,17 @@ const finish = ($: Engine, turnId: string, agentId?: string) =>
 const bash = ($: Engine, command: string, extra: { agentId?: string; run_in_background?: boolean } = {}) =>
   $.tool.call({ tool: 'Bash', command, ...extra } as never)
 
-const toggle = async ($: Engine, args: string): Promise<string> => {
-  const result = await $.command.run({ command: 'wait-loop', args, text: `/wait-loop ${args}` } as never)
+/** Where a command was typed, as Claude Code stamps it on `command.run`: the terminal's width. */
+const typedAt = (columns: unknown) => ({ isFullscreen: false, columns })
+
+/** `/wait-loop <args>`, with no width unless one is given, as `claude plugin test` runs it. */
+const toggle = async ($: Engine, args: string, presentation?: object): Promise<string> => {
+  const result = await $.command.run({
+    command: 'wait-loop',
+    args,
+    text: `/wait-loop ${args}`,
+    ...(presentation === undefined ? {} : { presentation }),
+  } as never)
 
   return typeof result === 'object' && result !== null && 'text' in result ? String(result.text) : String(result)
 }
@@ -207,7 +235,50 @@ test("grep's no match counts as a failure", async ($, on) => {
   await start($)
   await begin($, 'turn-1')
   await times(3, () => bash($, 'grep zzznomatch README.md'))
-  expect(line()).toBe('grep zzznomatch README.md failed 3× this turn')
+  // Cut to the 60 columns assumed until `/wait-loop` gives the width.
+  expect(line()).toBe('grep zzznomatch… failed 3× this turn')
+})
+
+test('an interrupted command counts as a failure', async ($, on) => {
+  const { line } = engineBottom(on)
+  await start($)
+  await begin($, 'turn-1')
+  await times(3, () => bash($, 'sleep 30'))
+  expect(line()).toBe('sleep 30 failed 3× this turn')
+})
+
+test('a result of a shape the rules do not know neither counts nor starts the count again', async ($, on) => {
+  const { line, state } = engineBottom(on)
+  await start($)
+  await begin($, 'turn-1')
+  await times(2, () => bash($, 'npm test'))
+  for (const shape of ODD_SHAPES) {
+    state.answers['npm test'] = shape
+    expect(await bash($, 'npm test')).toEqual(shape)
+  }
+  expect(line()).toBeUndefined()
+  state.answers['npm test'] = failed(1)
+  await bash($, 'npm test')
+  expect(line()).toBe('npm test failed 3× this turn')
+})
+
+test('a refusal known only from its Error: result, with no text, never counts and leaves the count', async ($, on) => {
+  const { line, state } = engineBottom(on)
+  await start($)
+  await begin($, 'turn-1')
+  await times(2, () => bash($, 'npm test'))
+  for (const said of [
+    USER_SAID_NO,
+    'Permission to use Bash with command npm test has been denied.',
+    'PreToolUse:Bash hook error: Blocked by hook',
+  ]) {
+    state.answers['npm test'] = { isError: true, result: `Error: ${said}` }
+    await times(2, () => bash($, 'npm test'))
+  }
+  expect(line()).toBeUndefined()
+  state.answers['npm test'] = failed(1)
+  await bash($, 'npm test')
+  expect(line()).toBe('npm test failed 3× this turn')
 })
 
 test("a subagent's failing calls are not counted, and do not break Claude's own run", async ($, on) => {
@@ -301,13 +372,13 @@ test('/wait-loop off clears the line and stops counting; on counts again from no
   await begin($, 'turn-1')
   await times(3, () => bash($, 'npm test'))
   expect(await toggle($, 'off')).toBe(OFF_LINE)
-  expect(OFF_LINE).toBe('wait-loop off · /wait-loop on to turn it back on')
+  expect(OFF_LINE).toBe('off · /wait-loop on to turn it back on')
   expect(line()).toBeUndefined()
   expect(data.disabled).toBe(true)
   await times(5, () => bash($, 'npm test'))
   expect(line()).toBeUndefined()
   expect(await toggle($, 'on')).toBe(ON_LINE)
-  expect(ON_LINE).toBe('wait-loop on · reports repeated failing commands')
+  expect(ON_LINE).toBe('on · reports repeated failing commands')
   expect(data.disabled).toBe(false)
   await times(2, () => bash($, 'npm test'))
   expect(line()).toBeUndefined()
@@ -335,6 +406,29 @@ test('a store that cannot be read or written is on, and counting goes on', async
   expect(line()).toBeUndefined()
 })
 
+test('a stored false is on, as /wait-loop on leaves it, in a new session too', async ($, on) => {
+  const { line } = engineBottom(on, { disabled: false })
+  await start($)
+  await begin($, 'turn-1')
+  await times(3, () => bash($, 'npm test'))
+  expect(line()).toBe('npm test failed 3× this turn')
+})
+
+test('a status line that cannot be drawn costs only the line: results, replies and the count go on', async ($, on) => {
+  const { line, state, data, reached } = engineBottom(on)
+  await start($)
+  await begin($, 'turn-1')
+  state.failStatus = true
+  for (let at = 0; at < 3; at += 1) expect(await bash($, 'npm test')).toEqual(ANSWERS['npm test'])
+  expect(reached).toEqual(['npm test', 'npm test', 'npm test'])
+  state.failStatus = false
+  await bash($, 'npm test')
+  expect(line()).toBe('npm test failed 4× this turn')
+  state.failStatus = true
+  expect(await toggle($, 'off')).toBe(OFF_LINE)
+  expect(data.disabled).toBe(true)
+})
+
 test('anything but on or off gets the usage line and changes nothing', async ($, on) => {
   const { line, data } = engineBottom(on)
   await start($)
@@ -345,12 +439,76 @@ test('anything but on or off gets the usage line and changes nothing', async ($,
   expect('disabled' in data).toBe(false)
 })
 
-test('a long command is cut with … so the line fits 80 columns', async ($, on) => {
+test('until /wait-loop is typed, a long command is cut with … so the line fits 60 columns', async ($, on) => {
   const { line, state } = engineBottom(on)
-  const long = `npx jest --runInBand ${'src/features/billing/'.repeat(4)}invoice.test.ts`
-  state.answers[long] = failed(1)
+  state.answers[LONG] = failed(1)
   await start($)
   await begin($, 'turn-1')
-  await times(3, () => bash($, long))
-  expect(line()).toBe('npx jest --runInBand src/features/bil… failed 3× this turn')
+  await times(3, () => bash($, LONG))
+  expect(line()).toBe('npx jest --runIn… failed 3× this turn')
+})
+
+test('/wait-loop takes the width Claude Code gives it, and later lines fit that width', async ($, on) => {
+  const { line, state } = engineBottom(on)
+  state.answers[LONG] = failed(1)
+  await start($)
+  expect(await toggle($, 'on', typedAt(80))).toBe(ON_LINE)
+  await begin($, 'turn-1')
+  await times(3, () => bash($, LONG))
+  expect(line()).toBe('npx jest --runInBand src/features/bi… failed 3× this turn')
+  // Typed again in a wider terminal, then a narrower one: each next line fits that width.
+  expect(await toggle($, 'on', typedAt(100))).toBe(ON_LINE)
+  await times(3, () => bash($, LONG))
+  expect(line()).toBe('npx jest --runInBand src/features/billing/src/features/b… failed 3× this turn')
+  expect(await toggle($, 'on', typedAt(50))).toBe(ON_LINE)
+  await times(3, () => bash($, LONG))
+  expect(line()).toBe('npx je… failed 3× this turn')
+})
+
+test('a usage reply takes the width too; a width of 0 or less, or none, leaves the last one known', async ($, on) => {
+  const { line, state } = engineBottom(on)
+  state.answers[LONG] = failed(1)
+  await start($)
+  expect(await toggle($, '', typedAt(80))).toBe(USAGE)
+  for (const columns of [0, -20]) expect(await toggle($, 'on', typedAt(columns))).toBe(ON_LINE)
+  expect(await toggle($, 'on')).toBe(ON_LINE)
+  await begin($, 'turn-1')
+  await times(3, () => bash($, LONG))
+  expect(line()).toBe('npx jest --runInBand src/features/bi… failed 3× this turn')
+})
+
+test('a width of 0 or less is not taken: the line still fits 60 columns', async ($, on) => {
+  const { line, state } = engineBottom(on)
+  state.answers[LONG] = failed(1)
+  await start($)
+  for (const columns of [0, -1]) expect(await toggle($, 'on', typedAt(columns))).toBe(ON_LINE)
+  await begin($, 'turn-1')
+  await times(3, () => bash($, LONG))
+  expect(line()).toBe('npx jest --runIn… failed 3× this turn')
+})
+
+test('after /wait-loop in an 80-column terminal, a command of emoji or CJK still fits it', async ($, on) => {
+  const { line, state } = engineBottom(on)
+  const emoji = `echo ${'⚡✅❌⭐⌚☔'.repeat(10)}`
+  const cjk = `echo ${'测试'.repeat(20)}`
+  state.answers[emoji] = failed(1)
+  state.answers[cjk] = failed(1)
+  await start($)
+  expect(await toggle($, 'on', typedAt(80))).toBe(ON_LINE)
+  await begin($, 'turn-1')
+  await times(3, () => bash($, emoji))
+  expect(line()).toBe('echo ⚡✅❌⭐⌚☔⚡✅❌⭐⌚☔⚡✅❌… failed 3× this turn')
+  await times(3, () => bash($, cjk))
+  expect(line()).toBe('echo 测试测试测试测试测试测试测试测… failed 3× this turn')
+})
+
+test('control characters in a command never reach the status line', async ($, on) => {
+  const { line, state, said } = engineBottom(on)
+  const noisy = 'make\x1b[2J\x07\x9b build\r\n'
+  state.answers[noisy] = failed(2)
+  await start($)
+  await begin($, 'turn-1')
+  await times(3, () => bash($, noisy))
+  expect(line()).toBe('make[2J build failed 3× this turn')
+  for (const text of said) expect(CONTROL.test(text ?? '')).toBe(false)
 })

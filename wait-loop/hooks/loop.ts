@@ -11,8 +11,12 @@ import type { ExitColor } from '../types'
 /** The failure that shows the line: the third in a row of one command. */
 export const LOOP_AT = 3
 
-/** Assumed terminal width when the hook has not seen one. */
-export const DEFAULT_COLUMNS = 80
+/**
+ * Assumed terminal width until `/wait-loop` is typed in this session, which
+ * is when Claude Code gives the hook the width. Narrow on purpose, so the
+ * count fits a small terminal too.
+ */
+export const DEFAULT_COLUMNS = 60
 
 /**
  * Columns Claude Code keeps off the right edge of a line, as
@@ -25,9 +29,10 @@ export const STATUS_LEAD = '  ⚠ wait-loop: '
 
 export const USAGE = '/wait-loop on|off · reports repeated failing commands'
 
-export const ON_LINE = 'wait-loop on · reports repeated failing commands'
+/** The replies to `/wait-loop on` and `off`. Claude Code puts `wait-loop: ` in front of them. */
+export const ON_LINE = 'on · reports repeated failing commands'
 
-export const OFF_LINE = 'wait-loop off · /wait-loop on to turn it back on'
+export const OFF_LINE = 'off · /wait-loop on to turn it back on'
 
 /** `on` or `off`, in any case, spaces around it dropped; undefined for the usage line. */
 export const parseToggle = (args: unknown): 'on' | 'off' | undefined => {
@@ -39,6 +44,14 @@ export const parseToggle = (args: unknown): 'on' | 'off' | undefined => {
 
 /** A command as wait-loop compares it: trimmed, each run of whitespace one space. */
 export const sameCommand = (command: string): string => command.trim().replace(/\s+/g, ' ')
+
+/**
+ * A command as the status line shows it, with no control character (Unicode
+ * category Cc) left to reach the terminal. Tabs and line breaks (LF, CR) are
+ * whitespace, as in sameCommand, so each run is one space. Every other one,
+ * such as ESC, BEL, DEL or NUL, is dropped. Nothing else is changed or masked.
+ */
+export const shownCommand = (command: string): string => sameCommand(command.replace(/(?!\s)\p{Cc}/gu, ''))
 
 /**
  * One turn's count. `runs` is each command's failures in a row, in the
@@ -78,36 +91,39 @@ export const loopOf = (count: LoopCount): { command: string; failures: number } 
 export const lineBudget = (columns: number = DEFAULT_COLUMNS): number => Math.max(1, columns - WIDTH_MARGIN)
 
 /**
- * Drawn two columns wide by Claude Code's transcript, as bet-on-your-agent
- * found for its marks, and `⚠` in the lead, counted wide to be safe.
+ * Terminal columns, counted high to be safe: one for each ASCII character
+ * and two for every other, since any of those may be drawn two wide. That
+ * takes in CJK, Hangul and its jamo, emoji such as ⚡ or ✅, and `⚠` and `…`,
+ * which Claude Code's transcript draws two wide, as bet-on-your-agent found.
  */
-const WIDE_MARKS = new Set(['●', '✓', '✗', '…', '⚠'])
-
-/** Terminal columns: wide characters, and the marks counted wide. */
 export const columnsOf = (text: string): number => {
   let columns = 0
-  for (const char of text) columns += WIDE_MARKS.has(char) || (char.codePointAt(0) ?? 0) >= 0x2e80 ? 2 : 1
+  for (const char of text) columns += (char.codePointAt(0) ?? 0) < 0x80 ? 1 : 2
 
   return columns
 }
 
 /**
  * The status text, without the lead Claude Code draws: `npm test failed 3×
- * this turn`. Fitted with that lead to `lineBudget(columns)`, one column to
- * spare. Only the command is cut, with an ellipsis at its end. The count and
- * `this turn` always stay, even when nothing of the command is left but `…`.
+ * this turn`, the command as shownCommand shows it. Fitted with that lead to
+ * `lineBudget(columns)`, one column to spare. Only the command is cut, with an
+ * ellipsis at its end. The count and `this turn` always stay whole, even when
+ * nothing of the command is left but `…`. A command with nothing to show is
+ * left out: `failed 3× this turn`.
  */
 export const loopLine = (command: string, failures: number, columns: number = DEFAULT_COLUMNS): string => {
-  const tail = ` failed ${failures}× this turn`
-  const room = lineBudget(columns) - columnsOf(STATUS_LEAD) - columnsOf(tail) - 1
-  if (columnsOf(command) <= room) return `${command}${tail}`
+  const shown = shownCommand(command)
+  const tail = `failed ${failures}× this turn`
+  if (shown === '') return tail
+  const room = lineBudget(columns) - columnsOf(STATUS_LEAD) - columnsOf(` ${tail}`) - 1
+  if (columnsOf(shown) <= room) return `${shown} ${tail}`
   let kept = ''
-  for (const char of command) {
+  for (const char of shown) {
     if (columnsOf(`${kept}${char}…`) > room) break
     kept += char
   }
 
-  return `${kept.replace(/ +$/, '')}…${tail}`
+  return `${kept.replace(/ +$/, '')}… ${tail}`
 }
 
 /** What the status line says for this count, or undefined to clear it. */
