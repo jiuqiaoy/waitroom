@@ -6,8 +6,8 @@
   "author": {
     "name": "coindef"
   },
-  "homepage": "https://github.com/coindef/waitroom/tree/master/waitroom",
-  "repository": "https://github.com/coindef/waitroom",
+  "homepage": "https://github.com/jiuqiaoy/waitroom/tree/master/waitroom",
+  "repository": "https://github.com/jiuqiaoy/waitroom",
   "license": "MIT",
   "dependencies": [
     "bet-on-your-agent",

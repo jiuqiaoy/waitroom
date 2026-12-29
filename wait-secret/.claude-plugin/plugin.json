@@ -5,8 +5,8 @@
   "author": {
     "name": "coindef"
   },
-  "homepage": "https://github.com/coindef/waitroom/tree/master/wait-secret",
-  "repository": "https://github.com/coindef/waitroom",
+  "homepage": "https://github.com/jiuqiaoy/waitroom/tree/master/wait-secret",
+  "repository": "https://github.com/jiuqiaoy/waitroom",
   "license": "MIT",
   "icon": "./.claude-plugin/icon.png",
   "types": "./types/index.d.ts",
