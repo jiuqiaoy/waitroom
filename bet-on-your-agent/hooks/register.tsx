@@ -821,28 +821,105 @@ const settleAskBet = (
 /** `/ask` closes at Claude's first tool call that started and was not refused, or at the first dialog. */
 const isAskClosed = (bet: OpenBet): boolean => (bet.askToolsStarted ?? 0) > 0 || (bet.askDialogs ?? 0) > 0
 
+/**
+ * The main turn that is on, as `/ask` names it (`askTurn`): set as the turn
+ * begins, before anything waits, and dropped when it ends.
+ *
+ * Claude doesn't wait for turn.start, so its first tool call or dialog can
+ * come while that hook is still reading, the turn before still the open one.
+ * Undefined between turns, and after a reload in the middle of one: what
+ * comes then is counted on the open turn as it stands.
+ */
+let askTurnOn: string | undefined
+
+/**
+ * The same turn, when Claude's own call showed it before turn.start did
+ * (noteTurnAhead): the name made for it, for turn.start to take up.
+ */
+let turnAhead: string | undefined
+/** How many turns were shown that way: no two get the same name. */
+let turnsAhead = 0
+/** A prompt was sent since the last main turn began, so another turn can be on its way. */
+let isPromptSent = false
+
+/** The turn `/ask`'s fields on the open bet are for: that bet's own, unless a newer one has begun. */
+const askTurnOf = (bet: OpenBet): string => bet.askTurn ?? bet.turnId
+
+/** The turn to count on now: the one that is on, or the open one when none is known to be. */
+const askTurnNow = async ($: EngineInterface): Promise<string> => askTurnOn ?? askTurnOf(await read($, open))
+
+/**
+ * `change` made to `/ask`'s fields for `turn`, the rest of the bet left as it
+ * is. The turn that is on starts them afresh at its first change, even
+ * before turn.start has opened it. For a turn that is over nothing changes,
+ * so what comes back late never touches the next one.
+ */
+const withAsk = (bet: OpenBet, turn: string, change: (now: OpenBet) => OpenBet): OpenBet => {
+  if (askTurnOf(bet) === turn) return change(bet)
+  if (turn !== askTurnOn) return bet
+  const { askSaid, askToolsStarted, askDialogs, ...rest } = bet
+
+  return change({ ...rest, askTurn: turn })
+}
+
+/**
+ * Claude's own tool call is starting. With a prompt sent and no turn on, that
+ * prompt's turn has begun all the same: turn.start goes through the plugins
+ * one by one, and one above this can hold it for a second or more while
+ * Claude works. `/ask` counts from this call on, under a name made here, as
+ * turn.start alone knows the turn's id.
+ */
+const noteTurnAhead = async ($: EngineInterface) => {
+  if (askTurnOn !== undefined || !isPromptSent) return
+  const isBusy = await read($, busy)
+  const { turnId } = await read($, open)
+  // On after all: turn.start came just now, or a reload in mid-turn forgot it.
+  if (askTurnOn !== undefined || isBusy) return
+  turnsAhead += 1
+  turnAhead = `${turnsAhead} after ${turnId}`
+  askTurnOn = turnAhead
+}
+
+/** What `/ask` already has of `turn`, for turn.start to keep as it opens that turn. */
+const askSoFar = (bet: OpenBet, turn: string): Partial<OpenBet> => {
+  if (bet.askTurn !== turn) return {}
+  const { askSaid, askToolsStarted, askDialogs } = bet
+
+  return {
+    ...(askSaid === undefined ? {} : { askSaid }),
+    ...(askToolsStarted === undefined ? {} : { askToolsStarted }),
+    ...(askDialogs === undefined ? {} : { askDialogs }),
+  }
+}
+
 /** One `/ask`: the reply, and the bet placed, replaced or left as it was. */
 const placeAskBet = async ($: EngineInterface, args: unknown): Promise<string> => {
   const isBusy = await read($, busy)
   const bet = await read($, open)
-  if (isBusy && isAskClosed(bet)) return ASK_CLOSED_LINE
+  // On from its first moment, which is before `busy` says so.
+  const turn = askTurnOn ?? (isBusy ? askTurnOf(bet) : undefined)
+  if (turn === askTurnOf(bet) && isAskClosed(bet)) return ASK_CLOSED_LINE
   const said = parseAskBet(args)
   if (said === undefined) return ASK_USAGE
   // Between turns the bet waits for the next one.
-  if (!isBusy) {
+  if (turn === undefined) {
     await update($, pendingAskBet, () => said)
 
     return askAcceptedLine(said)
   }
   // Checked again as the bet is written: a tool call or a dialog may have started since.
-  let isLate = false
+  let isPlaced = false
   await update($, open, now => {
-    isLate = isAskClosed(now)
+    isPlaced = false
 
-    return isLate ? now : { ...now, askSaid: said }
+    return withAsk(now, turn, one => {
+      isPlaced = !isAskClosed(one)
+
+      return isPlaced ? { ...one, askSaid: said } : one
+    })
   })
 
-  return isLate ? ASK_CLOSED_LINE : askAcceptedLine(said)
+  return isPlaced ? askAcceptedLine(said) : ASK_CLOSED_LINE
 }
 
 /**
@@ -852,17 +929,19 @@ const placeAskBet = async ($: EngineInterface, args: unknown): Promise<string> =
  * written. Between turns the count lands on a turn already settled, and
  * changes nothing. Never throws: the call goes on as it would without the
  * bet.
+ *
+ * `isClaudes` is false for a call another plugin made: it closes bets on the
+ * turn that is on, and says nothing about whether one has begun.
  */
-const startAskTool = async ($: EngineInterface): Promise<string | undefined> => {
+const startAskTool = async ($: EngineInterface, isClaudes: boolean): Promise<string | undefined> => {
   try {
-    let turnId: string | undefined
-    await update($, open, bet => {
-      turnId = bet.turnId
+    if (isClaudes) await noteTurnAhead($)
+    const turn = await askTurnNow($)
+    await update($, open, bet =>
+      withAsk(bet, turn, now => ({ ...now, askToolsStarted: (now.askToolsStarted ?? 0) + 1 })),
+    )
 
-      return { ...bet, askToolsStarted: (bet.askToolsStarted ?? 0) + 1 }
-    })
-
-    return turnId
+    return turn
   } catch {
     return undefined
   }
@@ -875,11 +954,11 @@ const startAskTool = async ($: EngineInterface): Promise<string | undefined> => 
  * a dialog still leaves that dialog counted. Never throws, and leaves the
  * result as it was.
  */
-const endAskTool = async ($: EngineInterface, turnId: string, ran: ToolRan) => {
+const endAskTool = async ($: EngineInterface, turn: string, ran: ToolRan) => {
   try {
     if (toolDidRun(ran)) return
     await update($, open, bet =>
-      bet.turnId === turnId ? { ...bet, askToolsStarted: Math.max(0, (bet.askToolsStarted ?? 0) - 1) } : bet,
+      withAsk(bet, turn, now => ({ ...now, askToolsStarted: Math.max(0, (now.askToolsStarted ?? 0) - 1) })),
     )
   } catch {
     // Read as a call that ran: bets stay closed.
@@ -895,14 +974,10 @@ const endAskTool = async ($: EngineInterface, turnId: string, ran: ToolRan) => {
  */
 const startDialog = async ($: EngineInterface): Promise<string | undefined> => {
   try {
-    let turnId: string | undefined
-    await update($, open, bet => {
-      turnId = bet.turnId
+    const turn = await askTurnNow($)
+    await update($, open, bet => withAsk(bet, turn, now => ({ ...now, askDialogs: (now.askDialogs ?? 0) + 1 })))
 
-      return { ...bet, askDialogs: (bet.askDialogs ?? 0) + 1 }
-    })
-
-    return turnId
+    return turn
   } catch {
     return undefined
   }
@@ -913,10 +988,10 @@ const startDialog = async ($: EngineInterface): Promise<string | undefined> => {
  * showed: its count is given back, on the turn it was counted on, which
  * reopens bets when nothing else closed them. Never throws.
  */
-const dropDialog = async ($: EngineInterface, turnId: string) => {
+const dropDialog = async ($: EngineInterface, turn: string) => {
   try {
     await update($, open, bet =>
-      bet.turnId === turnId ? { ...bet, askDialogs: Math.max(0, (bet.askDialogs ?? 0) - 1) } : bet,
+      withAsk(bet, turn, now => ({ ...now, askDialogs: Math.max(0, (now.askDialogs ?? 0) - 1) })),
     )
   } catch {
     // Left counted: the bet reads it as a dialog.
@@ -926,18 +1001,23 @@ const dropDialog = async ($: EngineInterface, turnId: string) => {
 /** The questions in flight, so each one's dialog counts once (QuestionLedger). */
 const questions = questionLedger()
 
-type QuestionOut = { token: number; turnId: string | undefined }
+type QuestionOut = { token: number; turn: string | undefined }
 
 /**
  * A question's call is starting, Claude's own or a subagent's: noted, with
- * the turn it starts on, before anything can announce it. Never throws.
+ * the words it asks and the turn it starts on, before anything can announce
+ * it. Never throws.
  */
-const startQuestion = async ($: EngineInterface, agentId: string | undefined): Promise<QuestionOut> => {
-  const token = questions.start(agentId)
+const startQuestion = async (
+  $: EngineInterface,
+  agentId: string | undefined,
+  input: unknown,
+): Promise<QuestionOut> => {
+  const token = questions.start(agentId, input)
   try {
-    return { token, turnId: (await read($, open)).turnId }
+    return { token, turn: await askTurnNow($) }
   } catch {
-    return { token, turnId: undefined }
+    return { token, turn: undefined }
   }
 }
 
@@ -947,10 +1027,11 @@ const startQuestion = async ($: EngineInterface, agentId: string | undefined): P
  * that turn is open. Never throws, and leaves the result as it was.
  */
 const endQuestion = async ($: EngineInterface, out: QuestionOut, ran: ToolRan) => {
-  const { token, turnId } = out
-  if (questions.end(token) || !questionShown(ran) || turnId === undefined) return
+  const { token, turn } = out
+  const isShown = questionShown(ran)
+  if (questions.end(token, isShown) || !isShown || turn === undefined) return
   try {
-    await update($, open, bet => (bet.turnId === turnId ? { ...bet, askDialogs: (bet.askDialogs ?? 0) + 1 } : bet))
+    await update($, open, bet => withAsk(bet, turn, now => ({ ...now, askDialogs: (now.askDialogs ?? 0) + 1 })))
   } catch {
     // Not counted: the bet reads it as no dialog.
   }
@@ -1292,8 +1373,8 @@ export const register: Register = (on, options) => {
   // subagent's, is counted from its result when no permission request
   // counted its dialog.
   on('tool.call', async ($, e, next) => {
-    const askTurn = e.agentId === undefined ? await startAskTool($) : undefined
-    const question = e.tool === QUESTION_TOOL ? await startQuestion($, e.agentId) : undefined
+    const askTurn = e.agentId === undefined ? await startAskTool($, next.origin.plugin === 'engine') : undefined
+    const question = e.tool === QUESTION_TOOL ? await startQuestion($, e.agentId, e) : undefined
     try {
       const ran = await next(e)
       // Counted before the call gives its count back, so bets never reopen between the two.
@@ -1304,7 +1385,7 @@ export const register: Register = (on, options) => {
       return ran
     } finally {
       // A call that threw leaves no question open for a later request to announce.
-      if (question !== undefined) questions.end(question.token)
+      if (question !== undefined) questions.end(question.token, false)
     }
   }).catch(($, e, next) => next(e))
 
@@ -1314,25 +1395,39 @@ export const register: Register = (on, options) => {
   // so no dialog shows. The request and its answer go on as they came.
   on('classic.PermissionRequest', async ($, e, next) => {
     // First, before anything waits: the question's own call is already open.
-    if (e.tool_name === QUESTION_TOOL) questions.announce(e.agent_id)
-    const turnId = await startDialog($)
+    if (e.tool_name === QUESTION_TOOL) questions.announce(e.agent_id, e.tool_input)
+    const turn = await startDialog($)
     const answer = await next(e)
-    if (turnId !== undefined && isAnswered(answer)) await dropDialog($, turnId)
+    if (turn !== undefined && isAnswered(answer)) await dropDialog($, turn)
 
     return answer
   }).catch(($, e, next) => next(e))
 
   // An MCP server's form, or its link to open, the same way.
   on('classic.Elicitation', async ($, e, next) => {
-    const turnId = await startDialog($)
+    const turn = await startDialog($)
     const answer = await next(e)
-    if (turnId !== undefined && isAnswered(answer)) await dropDialog($, turnId)
+    if (turn !== undefined && isAnswered(answer)) await dropDialog($, turn)
 
     return answer
   }).catch(($, e, next) => next(e))
 
+  // Only that a prompt was sent, for noteTurnAhead. What it says is not read.
+  on('prompt.submit', ($, e, next) => {
+    isPromptSent = true
+
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('turn.start', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
+    // First, before anything waits: Claude is already at work, and what it
+    // calls or asks from here on is this turn's to `/ask`. A turn its own
+    // call showed before this hook ran keeps the name it got then.
+    const askTurn = turnAhead ?? e.turnId
+    askTurnOn = askTurn
+    turnAhead = undefined
+    isPromptSent = false
     // Where `/clock`'s first 20s count from.
     const startedAt = await $.clock.now()
     // Through a new person's first week a turn asks the core questions alone:
@@ -1361,7 +1456,7 @@ export const register: Register = (on, options) => {
     const waitingAsk = await read($, pendingAskBet)
     if (waitingAsk !== null) await update($, pendingAskBet, () => null)
     // The betting window opens here and closes when the turn lands.
-    await update($, open, () => ({
+    await update($, open, was => ({
       turnId: e.turnId,
       ask: e.text,
       files: [],
@@ -1373,6 +1468,9 @@ export const register: Register = (on, options) => {
       ...(waitingClock === null ? {} : { clockSaidMs: waitingClock }),
       ...(waitingCall === null ? {} : { callSaid: waitingCall }),
       ...(waitingAsk === null ? {} : { askSaid: waitingAsk }),
+      ...(askTurn === e.turnId ? {} : { askTurn }),
+      // What came of `/ask` before this line: a bet typed since the turn began is the newer one.
+      ...askSoFar(was, askTurn),
     }))
     await update($, busy, () => true)
     // A new turn's own questions take over the band; the last verdict is
@@ -1534,6 +1632,9 @@ export const register: Register = (on, options) => {
       }
     }
 
+    // Over for `/ask` too: what comes before the next turn begins is for none.
+    askTurnOn = undefined
+    turnAhead = undefined
     await update($, busy, () => false)
     await showStatus($)
 

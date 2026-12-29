@@ -21,7 +21,7 @@ import type { BashRan } from './call'
 import { isRefusal } from './call'
 import { columnsOf, cutTo, DEFAULT_COLUMNS, lineBudget, LOG_LEAD } from './files'
 
-export const ASK_USAGE = '/ask need|solo · need means Claude stops to ask you'
+export const ASK_USAGE = '/ask need|solo · need: Claude asks you · solo: no'
 
 export const ASK_CLOSED_LINE = 'bets closed · Claude already started'
 
@@ -105,43 +105,73 @@ export const questionShown = (ran: ToolRan): boolean => {
 
 /**
  * The questions still open, so each one's dialog counts once. Claude Code
- * 2.1.319 and 2.1.346 raise a permission request as a question's dialog
+ * 2.1.319 and 2.1.358 raise a permission request as a question's dialog
  * opens, and that request counts it. A question whose dialog raised none is
  * counted from its own result when it comes back.
+ *
+ * That request names no tool call on either version. With two questions open
+ * in one loop, the words it puts to the person tell which one it is for.
  */
 export type QuestionLedger = {
-  /** A question's call starts, in the loop `agentId` names (none or empty: Claude's own). Answers its token. */
-  start: (agentId: string | undefined) => number
-  /** A permission request for a question came, in that loop: its oldest open question is announced. */
-  announce: (agentId: string | undefined) => void
   /**
-   * That question came back: true when a permission request announced it,
-   * and for a token not open, so nothing is counted twice.
+   * A question's call starts, in the loop `agentId` names (none or empty:
+   * Claude's own), with the tool's `input`. Answers its token.
    */
-  end: (token: number) => boolean
+  start: (agentId: string | undefined, input?: unknown) => number
+  /** A permission request for a question came, in that loop, with the `input` its dialog shows. */
+  announce: (agentId: string | undefined, input?: unknown) => void
+  /**
+   * That question came back, from a dialog the person saw or not. True when
+   * a permission request already counted that dialog, and for a token not
+   * open, so nothing is counted twice.
+   */
+  end: (token: number, isShown?: boolean) => boolean
+}
+
+/** The words an AskUserQuestion `input` puts to the person, as one text to compare. What else it holds is left out. */
+const wordsOf = (input: unknown): string => {
+  const asked = (input as { questions?: unknown } | null | undefined)?.questions
+
+  return JSON.stringify(Array.isArray(asked) ? asked.map(one => (one as { question?: unknown } | null)?.question) : [])
 }
 
 export const questionLedger = (): QuestionLedger => {
-  const open: { token: number; loop: string; isAnnounced: boolean }[] = []
+  type Request = { loop: string; words: string; isReworded: boolean }
+  type Question = { token: number; loop: string; words: string }
+  let open: Question[] = []
+  /** The requests no question has taken yet: each one is a dialog already counted. */
+  let requests: Request[] = []
   let last = 0
 
+  const isFor = (request: Request, question: Question): boolean =>
+    request.loop === question.loop && (request.isReworded || request.words === question.words)
+
   return {
-    start: agentId => {
+    start: (agentId, input) => {
       last += 1
-      open.push({ token: last, loop: agentId ?? '', isAnnounced: false })
+      open.push({ token: last, loop: agentId ?? '', words: wordsOf(input) })
 
       return last
     },
-    announce: agentId => {
-      const oldest = open.find(question => question.loop === (agentId ?? '') && !question.isAnnounced)
-      if (oldest !== undefined) oldest.isAnnounced = true
+    announce: (agentId, input) => {
+      const request = { loop: agentId ?? '', words: wordsOf(input), isReworded: false }
+      const inLoop = open.filter(question => question.loop === request.loop)
+      if (inLoop.length === 0) return
+      // Words no open question has were changed by a hook on the way to the person: any question there may be the one.
+      requests.push({ ...request, isReworded: !inLoop.some(question => isFor(request, question)) })
     },
-    end: token => {
-      const at = open.findIndex(question => question.token === token)
-      if (at < 0) return true
-      const [one] = open.splice(at, 1)
+    end: (token, isShown = true) => {
+      const question = open.find(one => one.token === token)
+      if (question === undefined) return true
+      open = open.filter(one => one !== question)
+      // Only a dialog the person saw takes a request, its own words first. A
+      // question refused before it showed leaves the request to the one that did.
+      const mine = isShown ? requests.filter(request => isFor(request, question)) : []
+      const taken = mine.find(request => !request.isReworded) ?? mine[0]
+      // One that no open question can take any more must not stand in for a later question's.
+      requests = requests.filter(request => request !== taken && open.some(one => isFor(request, one)))
 
-      return one?.isAnnounced === true
+      return taken !== undefined
     },
   }
 }

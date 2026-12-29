@@ -51,8 +51,12 @@ const ANSWERED = {
   isReadOnly: true as const,
 }
 
+test('the usage line explains need and solo, and fits 80 columns', () => {
+  expect(ASK_USAGE).toBe('/ask need|solo · need: Claude asks you · solo: no')
+  expect(cols(ASK_USAGE) < 80).toBe(true)
+})
+
 test('the screen lines are the ones issue #140 locked', () => {
-  expect(ASK_USAGE).toBe('/ask need|solo · need means Claude stops to ask you')
   expect(askAcceptedLine('need')).toBe('ask set · need · revealed when Claude stops')
   expect(askAcceptedLine('solo')).toBe('ask set · solo · revealed when Claude stops')
   expect(ASK_CLOSED_LINE).toBe('bets closed · Claude already started')
@@ -231,6 +235,117 @@ test('one announcement is one question: the next one is still open', () => {
   ledger.announce(undefined)
   expect(ledger.end(first)).toBe(true)
   expect(ledger.end(second)).toBe(false)
+})
+
+/** What a question's call and its permission request both carry: the tool's input. */
+const words = (...questions: string[]) => ({
+  questions: questions.map(question => ({ question, header: 'Pick', options: [], multiSelect: false })),
+})
+
+test('a permission request is for the question with its words, whichever started first', () => {
+  for (const [asked, seen] of [
+    ['first', [true, false]],
+    ['second', [false, true]],
+  ] as const) {
+    const ledger = questionLedger()
+    const first = ledger.start(undefined, words('Which color?', 'Which day?'))
+    const second = ledger.start(undefined, words('Which color?', 'Which fruit?'))
+    ledger.announce(undefined, asked === 'first' ? words('Which color?', 'Which day?') : words('Which color?', 'Which fruit?'))
+    expect([ledger.end(first), ledger.end(second)]).toEqual([...seen])
+  }
+})
+
+test('only the words are compared: what else the tool adds to a question changes nothing', () => {
+  const ledger = questionLedger()
+  const token = ledger.start(undefined, { questions: [{ question: 'Which color?' }], tool: QUESTION_TOOL })
+  const other = ledger.start(undefined, { questions: [{ question: 'Which fruit?' }], tool: QUESTION_TOOL })
+  ledger.announce(undefined, words('Which color?'))
+  expect(ledger.end(other)).toBe(false)
+  expect(ledger.end(token)).toBe(true)
+})
+
+test('of two open questions with the same words, the one that was not shown leaves the request to the other', () => {
+  // Whichever comes back first.
+  for (const isShownLast of [true, false]) {
+    const ledger = questionLedger()
+    const unseen = ledger.start(undefined, words('Which color?'))
+    const shown = ledger.start(undefined, words('Which color?'))
+    ledger.announce(undefined, words('Which color?'))
+    if (isShownLast) ledger.end(unseen, false)
+    expect(ledger.end(shown, true)).toBe(true)
+    if (!isShownLast) ledger.end(unseen, false)
+  }
+})
+
+test('two open questions and two requests: each question takes one, in any order, the same words included', () => {
+  for (const second of ['Which fruit?', 'Which color?']) {
+    for (const isFirstBackFirst of [true, false]) {
+      const ledger = questionLedger()
+      const tokens = [ledger.start(undefined, words('Which color?')), ledger.start(undefined, words(second))]
+      ledger.announce(undefined, words(second))
+      ledger.announce(undefined, words('Which color?'))
+      for (const token of isFirstBackFirst ? tokens : tokens.reverse()) expect(ledger.end(token, true)).toBe(true)
+    }
+  }
+})
+
+test('one request is one dialog: with the same words on both questions, the second one shown is left to its own result', () => {
+  const ledger = questionLedger()
+  const first = ledger.start(undefined, words('Which color?'))
+  const second = ledger.start(undefined, words('Which color?'))
+  ledger.announce(undefined, words('Which color?'))
+  expect(ledger.end(first, true)).toBe(true)
+  expect(ledger.end(second, true)).toBe(false)
+})
+
+test('a request whose words no open question has, as when a hook changed them, is for any question of its loop', () => {
+  const ledger = questionLedger()
+  const token = ledger.start(undefined, words('Which color?'))
+  ledger.announce(undefined, words('Which color, please?'))
+  expect(ledger.end(token, true)).toBe(true)
+  // Never for another loop's question.
+  const theirs = ledger.start('agent-1', words('Which color?'))
+  const mine = ledger.start(undefined, words('Which fruit?'))
+  ledger.announce(undefined, words('Which color?'))
+  expect(ledger.end(theirs, true)).toBe(false)
+  expect(ledger.end(mine, true)).toBe(true)
+})
+
+test('a question takes the request with its own words before one with words no question has', () => {
+  const ledger = questionLedger()
+  const reworded = ledger.start(undefined, words('Which color?'))
+  const asIs = ledger.start(undefined, words('Which fruit?'))
+  ledger.announce(undefined, words('Which color, please?'))
+  ledger.announce(undefined, words('Which fruit?'))
+  expect(ledger.end(asIs, true)).toBe(true)
+  expect(ledger.end(reworded, true)).toBe(true)
+})
+
+test('a request left over by a question that was not shown is gone with it, and counts for no later question', () => {
+  const ledger = questionLedger()
+  // Its words are no longer open, though another question is.
+  const other = ledger.start(undefined, words('Which fruit?'))
+  const unseen = ledger.start(undefined, words('Which color?'))
+  ledger.announce(undefined, words('Which color?'))
+  ledger.end(unseen, false)
+  const again = ledger.start(undefined, words('Which color?'))
+  expect(ledger.end(again, true)).toBe(false)
+  expect(ledger.end(other, true)).toBe(false)
+  // The same for a request with words no question had, once its loop has none open.
+  const last = ledger.start(undefined, words('Which day?'))
+  ledger.announce(undefined, words('Which day, please?'))
+  ledger.end(last, false)
+  expect(ledger.end(ledger.start(undefined, words('Which day?')), true)).toBe(false)
+})
+
+test('an input of any other shape is compared too, and never throws', () => {
+  const odds = [null, [], [null], [{}], ['Which color?'], [{ question: 7 }]].map(questions => ({ questions }))
+  for (const odd of [undefined, null, 'Which color?', 7, {}, [], ...odds]) {
+    const ledger = questionLedger()
+    const token = ledger.start(undefined, odd)
+    ledger.announce(undefined, odd)
+    expect(ledger.end(token, true)).toBe(true)
+  }
 })
 
 test('a question that comes back twice, or was never started, is never left to be counted again', () => {
