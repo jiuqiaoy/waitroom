@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### bet-on-your-agent 0.10.2
+
+- **Two sessions that finish a turn at the same moment both keep it.** Every session shares one history. A finishing turn read it, added itself and wrote the whole list back, so a turn another session saved in between was lost, with every bet on it. Now one session at a time reads and writes at the end of a turn. The lock is a directory of the plugin's own beside the store files, `bet-on-your-agent.turns.lock`, made with `mkdir` and removed after the save. It is not the engine's own store lock, which `$.store.set` needs for itself.
+- **Bounded wait and stale locks.** A session waits up to 6 seconds for the lock. A lock older than 5 seconds was left by a session that ended during its save, and is removed. If the lock still can't be had, or `mkdir` can't run there, the turn is saved without it. One second after every save the plugin looks again, and adds the turn back if another write replaced it. After a full wait it does that before the turn ends, so `claude -p` doesn't exit first.
+- **What is stored is unchanged.** A session on its own writes the same bytes as before, once a turn. A history that can't be read is still left as it is. Nothing on screen changes. A session still running an older version doesn't take the lock, so restart open sessions after updating.
+- **New tests** finish turns in two and in six sessions at once, and cover a lock left behind, a lock that never comes free, a missing `mkdir`, and reads and writes that fail.
+
 ### bet-on-your-agent 0.10.1
 
 - **A dialog that opens early in a turn is no longer lost.** Claude Code can open a dialog, or call a tool, before bet-on-your-agent has finished setting up the turn, and even before its turn.start hook runs. That dialog was wiped when the turn's setup replaced the open turn, so the bet could be scored as though Claude didn't ask. The dialog is now kept, and an early tool call still closes bets. A dialog between turns still counts for no turn.

@@ -4,6 +4,7 @@ import type { EngineInterface, Register, RenderElement } from 'claude-code'
 import { hookLogLine, hookLogPathOf, HOOK_LOG_MAX_BYTES, utf8Bytes } from './hook-log'
 import { REBUILT_NOTICE, repairPluginStore } from './store-file'
 import { TURNS_STORE_KEY } from './store-keys'
+import { underTurnLock } from './turn-lock'
 
 import type {
   AskBet,
@@ -337,6 +338,41 @@ const saveTurns = async ($: EngineInterface, records: readonly TurnRecord[]) => 
   await $.store.set(TURNS_STORE_KEY, records)
   await rememberTurns($, records)
   await update($, revision, at => at + 1)
+}
+
+/**
+ * How long after a save to look again. A write still based on a history read
+ * before that save has landed by then: the engine gives up on a write it
+ * can't make after about 0.7s.
+ */
+const RECHECK_MS = 1000
+/**
+ * How long that second look waits for the lock. Short, because it can follow a
+ * full wait and RECHECK_MS in one hook, which has 10s for all of its waits.
+ */
+const RECHECK_LOCK_WAIT_MS = 1000
+
+/**
+ * Looks again after a turn was saved, and adds it back if it is gone.
+ *
+ * The lock keeps finishing sessions apart. This is for a write it does not
+ * cover: a save made without the lock, or one from a session that never takes
+ * it, such as one still running an older version of this mod. Nothing is
+ * written while the turn is there, or while the history can't be read.
+ */
+const keepSavedTurn = async ($: EngineInterface, record: TurnRecord) => {
+  const isGone = (records: TurnRecord[] | undefined): records is TurnRecord[] =>
+    records !== undefined && !records.some(one => one.turnId === record.turnId)
+  try {
+    await $.clock.sleep(RECHECK_MS)
+    if (!isGone(await loadTurns($))) return
+    await underTurnLock($, async () => {
+      const records = await loadTurns($)
+      if (isGone(records)) await saveTurns($, keepRecord(records, record))
+    }, RECHECK_LOCK_WAIT_MS)
+  } catch {
+    // The save above stands as it was.
+  }
 }
 
 /**
@@ -1554,89 +1590,100 @@ export const register: Register = (on, options) => {
       ...(greenBet === undefined ? {} : { greenBet }),
       ...(askBet === undefined ? {} : { askBet }),
     }
-    const before = await loadTurns($)
-    // A failed read is not an empty history. Skip this turn's record — and
-    // the challenge scored against that history — so the store is left as it
-    // was. One line says the turn was not saved. The status line below still
-    // moves off the running-turn prompt. A write that throws is the same line:
-    // the hook's own catch would otherwise swallow it and leave the running
-    // prompt up.
-    if (before === undefined) $.ui.log("couldn't save that turn")
-    if (before !== undefined) {
-      const after = keepRecord(before, record)
-      let wrote = false
-      try {
-        await saveTurns($, after)
-        wrote = true
-      } catch {
-        $.ui.log("couldn't save that turn")
-      }
-      if (wrote) {
-        await noteBadges($, before, after)
+    // From the read to the last write, one session at a time: another can finish
+    // a turn at the same moment, and each write replaces what it read.
+    let wrote = false
+    const lock = await underTurnLock($, async () => {
+      const before = await loadTurns($)
+      // A failed read is not an empty history. Skip this turn's record — and
+      // the challenge scored against that history — so the store is left as it
+      // was. One line says the turn was not saved. The status line below still
+      // moves off the running-turn prompt. A write that throws is the same line:
+      // the hook's own catch would otherwise swallow it and leave the running
+      // prompt up.
+      if (before === undefined) $.ui.log("couldn't save that turn")
+      if (before !== undefined) {
+        const after = keepRecord(before, record)
+        try {
+          await saveTurns($, after)
+          wrote = true
+        } catch {
+          $.ui.log("couldn't save that turn")
+        }
+        if (wrote) {
+          await noteBadges($, before, after)
 
-        // The daily challenge, like the bonus question, needs no human verdict:
-        // it is scored the moment the turn lands, against the threshold its own
-        // history stood at before this turn (the very history `before` already is).
-        // A write that throws leaves the challenge where it is. The turn above
-        // is already saved, and the status line below still has to move on.
-        const challengeDim = isThisTurn ? bet.dailyChallengeDim : undefined
-        if (challengeDim !== undefined && !voided) {
-          try {
-            const challengeToday = localDateKey(await $.clock.now())
-            const threshold = challengeThreshold(before, challengeDim)
-            const value = challengeDim === 'duration' ? e.durationMs : challengeDim === 'files' ? files : bet.toolCalls
-            const actual = dailyOutcome(value, threshold)
-            const guess = bet.saidDailyChallenge
-            const dailyLog = await loadDailyChallenges($)
-            // A failed read is not an empty log. Skip today's write so the streak
-            // the store still holds is left where it is.
-            if (dailyLog !== undefined) {
-              if (bet.isDailyChallengeDeclined === true) {
-                await saveDailyChallenges(
-                  $,
-                  keepDailyChallenge(dailyLog, { date: challengeToday, dim: challengeDim, isSkipped: true }),
-                )
-              } else if (guess !== undefined && challengeDim === 'files' && filesUnknown) {
-                // Answered, but the count it was judged against is not a number. The
-                // day is handled so it is not asked again; the answer is not scored.
-                await saveDailyChallenges(
-                  $,
-                  keepDailyChallenge(dailyLog, { date: challengeToday, dim: challengeDim, guess, isUnmeasured: true }),
-                )
-              } else if (guess !== undefined) {
-                await saveDailyChallenges(
-                  $,
-                  keepDailyChallenge(dailyLog, {
-                    date: challengeToday,
-                    dim: challengeDim,
-                    guess,
-                    actual,
-                    correct: guess === actual,
-                  }),
-                )
-              } else {
-                // Offered, but the turn landed before it was answered or declined.
-                // Still needs a record for today, else the identical question comes
-                // back on the next turn — just not a scored one, and not one that
-                // costs the streak.
-                await saveDailyChallenges(
-                  $,
-                  keepDailyChallenge(dailyLog, { date: challengeToday, dim: challengeDim, isNotTaken: true }),
-                )
+          // The daily challenge, like the bonus question, needs no human verdict:
+          // it is scored the moment the turn lands, against the threshold its own
+          // history stood at before this turn (the very history `before` already is).
+          // A write that throws leaves the challenge where it is. The turn above
+          // is already saved, and the status line below still has to move on.
+          const challengeDim = isThisTurn ? bet.dailyChallengeDim : undefined
+          if (challengeDim !== undefined && !voided) {
+            try {
+              const challengeToday = localDateKey(await $.clock.now())
+              const threshold = challengeThreshold(before, challengeDim)
+              const value = challengeDim === 'duration' ? e.durationMs : challengeDim === 'files' ? files : bet.toolCalls
+              const actual = dailyOutcome(value, threshold)
+              const guess = bet.saidDailyChallenge
+              const dailyLog = await loadDailyChallenges($)
+              // A failed read is not an empty log. Skip today's write so the streak
+              // the store still holds is left where it is.
+              if (dailyLog !== undefined) {
+                if (bet.isDailyChallengeDeclined === true) {
+                  await saveDailyChallenges(
+                    $,
+                    keepDailyChallenge(dailyLog, { date: challengeToday, dim: challengeDim, isSkipped: true }),
+                  )
+                } else if (guess !== undefined && challengeDim === 'files' && filesUnknown) {
+                  // Answered, but the count it was judged against is not a number. The
+                  // day is handled so it is not asked again; the answer is not scored.
+                  await saveDailyChallenges(
+                    $,
+                    keepDailyChallenge(dailyLog, { date: challengeToday, dim: challengeDim, guess, isUnmeasured: true }),
+                  )
+                } else if (guess !== undefined) {
+                  await saveDailyChallenges(
+                    $,
+                    keepDailyChallenge(dailyLog, {
+                      date: challengeToday,
+                      dim: challengeDim,
+                      guess,
+                      actual,
+                      correct: guess === actual,
+                    }),
+                  )
+                } else {
+                  // Offered, but the turn landed before it was answered or declined.
+                  // Still needs a record for today, else the identical question comes
+                  // back on the next turn — just not a scored one, and not one that
+                  // costs the streak.
+                  await saveDailyChallenges(
+                    $,
+                    keepDailyChallenge(dailyLog, { date: challengeToday, dim: challengeDim, isNotTaken: true }),
+                  )
+                }
               }
+            } catch {
+              // The turn is saved. Today's challenge stays as it was.
             }
-          } catch {
-            // The turn is saved. Today's challenge stays as it was.
           }
         }
       }
-    }
+    })
 
     // Over for `/ask` too: what comes before the next turn begins is for none.
     askTurnOn = undefined
     turnAhead = undefined
     await update($, busy, () => false)
     await showStatus($)
+    if (wrote) {
+      const looked = keepSavedTurn($, record)
+      // Saved without the lock after a full wait: the other sessions that waited
+      // may have saved at the same moment. `claude -p` can exit once this hook
+      // ends, so it stays until the turn is known to be there.
+      if (lock === 'busy') await looked
+    }
 
     return done
   }).catch(($, e, next) => next(e))
