@@ -113,6 +113,13 @@ export type TurnRecord = {
    * with a known exit, and on an interrupted turn.
    */
   greenBet?: GreenBet
+  /**
+   * The turn's `/ask` bet and its result.
+   *
+   * Absent when there was none, and on an interrupted turn. Not `ask`, which
+   * is the opening of the prompt.
+   */
+  askBet?: AskBet
 }
 
 /**
@@ -154,6 +161,23 @@ export type ExitColor = 'green' | 'red'
 export type GreenBet = {
   said: ExitColor
   last: ExitColor
+  hit: boolean
+}
+
+/** What `/ask` names: `need` for a turn where Claude stops to ask you something, `solo` for one where it doesn't. */
+export type AskGuess = 'need' | 'solo'
+
+/**
+ * An `/ask` bet (bet-ask) and how it came out, kept on the turn's record.
+ *
+ * `said` is what was bet on. `asked` is how many dialogs waited on the
+ * person during the turn: permission dialogs, a subagent's included,
+ * questions, plans to approve and MCP forms, each counted once. `hit` is
+ * whether `need` met at least one, or `solo` met none.
+ */
+export type AskBet = {
+  said: AskGuess
+  asked: number
   hit: boolean
 }
 
@@ -279,6 +303,27 @@ export type OpenBet = {
    * refused, one moved to the background, or a subagent's. Absent until one has.
    */
   callLast?: ExitColor
+  /** What this turn's `/ask` bet names; absent until one is placed. */
+  askSaid?: AskGuess
+  /**
+   * Claude's own tool calls this turn, of any tool, that have started and
+   * were not refused.
+   *
+   * `/ask` takes no bet while this is above 0. A call counts from its start,
+   * so no bet goes in while it runs. A call that turns out not to have run
+   * (a hook denied it, a deny rule or a settings hook refused it, the person
+   * said no) takes its count back. A subagent's calls are not counted.
+   */
+  askToolsStarted?: number
+  /**
+   * Dialogs that have waited on the person this turn: permission dialogs,
+   * a subagent's included, questions, plans to approve and MCP forms, each
+   * once. One counts as it opens. One that a hook answered in the person's
+   * place, so it never showed, takes its count back.
+   *
+   * `/ask` takes no bet once this is above 0, and the bet is scored on it.
+   */
+  askDialogs?: number
 }
 
 declare module 'claude-code' {
@@ -329,6 +374,8 @@ declare module 'claude-code' {
       pendingClockBet: number | null
       /** A `/call` bet placed between turns, taken up by the next main turn; null when none waits. */
       pendingCallBet: ExitColor | null
+      /** An `/ask` bet placed between turns, taken up by the next main turn; null when none waits. */
+      pendingAskBet: AskGuess | null
     }
   }
 }

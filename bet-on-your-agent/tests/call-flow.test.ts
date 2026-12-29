@@ -210,7 +210,7 @@ test('/call is registered to run while a turn is in flight, after /clock', async
     argumentHint: '<green|red>',
     immediate: true,
   })
-  expect((registered as { name: string }[]).map(one => one.name)).toEqual(['bet', 'bet-recap', 'files', 'clock', 'call'])
+  expect((registered as { name: string }[]).map(one => one.name)).toEqual(['bet', 'bet-recap', 'files', 'clock', 'call', 'ask'])
 })
 
 test('no bet: nothing is printed and the record has no green entry', async ($, on) => {

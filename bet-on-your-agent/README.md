@@ -330,6 +330,61 @@ The result is saved with the turn in the same bet history. Other bets don't
 change. It reads only what Claude Code reports about each command and makes
 no network call.
 
+## Bet on whether Claude needs you
+
+`/ask` bets on whether Claude stops to ask you something this turn. Say
+`need` if you think it will, or `solo` if you think it won't. Case doesn't
+matter. The command runs mid-turn and doesn't interrupt Claude:
+
+```
+/ask need
+ask set · need · revealed when Claude stops
+```
+
+Bets stay open until Claude's first tool call of the turn or the first time
+it asks you, whichever comes first. Until then, a new `/ask` replaces the old
+bet. Bets close when that tool call starts, not when it ends. After that,
+`/ask` replies `bets closed · Claude already started`. A `/ask` typed between
+turns is the bet for the next turn.
+
+When the turn stops, one line scores the bet against how many times Claude
+asked:
+
+```
+ask hit · said need · Claude asked 2×
+ask miss · said solo · Claude asked 1×
+ask hit · said solo · Claude didn't ask
+ask miss · said need · Claude didn't ask
+```
+
+Claude asked when a dialog in this session waited on you during the turn: a
+permission prompt, a subagent's included, a question Claude puts to you with
+AskUserQuestion, a plan to approve, or a form from an MCP server. Each dialog
+counts once, even when you answer it at once, so one dialog with three
+questions in it is 1×. These don't count: a tool call your permission rules
+allow without a prompt, a call a hook denies before any prompt shows, a
+notification, and the idle prompt after a turn ends. A dialog that opens
+between turns, such as one from a subagent still running in the background,
+counts for no turn.
+
+A tool call also has to have run to close bets. If a plugin's hook denied
+it, a permission rule blocked it, or a `PreToolUse` hook in your settings
+blocked it, it doesn't close bets. If you said no at its prompt, that prompt
+still counts, so bets stay closed. A subagent's tool calls close bets only
+when one shows you a dialog.
+
+If you interrupt the turn, or the turn ends on an API error or quota limit,
+the line is `turn interrupted · no score`. It is printed once, even when a
+`/clock` or `/call` bet is voided too. Either way the bet isn't scored and
+doesn't carry over to the next turn. With no bet, nothing is printed.
+
+Anything other than `need` or `solo` gets the usage line, `/ask need|solo · need means Claude stops to ask you`,
+and any bet already placed stays.
+
+The result is saved with the turn in the same bet history. Other bets don't
+change. It reads only what Claude Code reports as each dialog opens and
+makes no network call.
+
 ## Commands
 
 | Command | What it does |
@@ -339,6 +394,7 @@ no network call.
 | `/files <path> [path] [path]` | Bets on which files Claude changes this turn, revealed when it stops. Runs mid-turn |
 | `/clock <time>` | Bets on how long Claude takes this turn, revealed when it stops. Runs mid-turn |
 | `/call <green\|red>` | Bets on whether Claude's last command this turn passes, revealed when it stops. Runs mid-turn |
+| `/ask <need\|solo>` | Bets on whether Claude stops to ask you something this turn, revealed when it stops. Runs mid-turn |
 
 ## Settings
 
@@ -384,11 +440,21 @@ it, or a `PreToolUse` hook in your settings blocked it. Those words were
 checked on Claude Code 2.1.319 and 2.1.346. A refusal worded any other way
 counts as a command that failed: red.
 
+`/ask` counts a dialog when Claude Code tells plugins it is opening: a
+permission request, which also comes for a question and a plan, or an MCP
+server's form. This was checked on Claude Code 2.1.319 and 2.1.346. A
+permission request that a hook in your settings answers itself shows no
+dialog and doesn't count. An MCP form that a hook in your settings accepts
+for you may still count, because Claude Code doesn't tell plugins about that
+answer. `/ask` knows a tool call was refused before it ran by the words
+`/call` knows, and by `PreToolUse:<tool> hook error` for any tool. A call
+refused in other words still closes bets.
+
 ## Developing
 
 ```
 claude plugin validate .     # manifest and hooks, as the engine reads them
-claude plugin test .         # 404 tests
+claude plugin test .         # 489 tests
 ```
 
 The scoring lives in `hooks/bet.ts` with no engine dependency and is tested
@@ -401,6 +467,8 @@ the engine. bet-clock's rules live in `hooks/clock.ts`, tested in
 `tests/clock.test.ts`, and `tests/clock-flow.test.ts` runs `/clock` through
 the engine. bet-green's rules live in `hooks/call.ts`, tested in
 `tests/call.test.ts`, and `tests/call-flow.test.ts` runs `/call` through the
+engine. bet-ask's rules live in `hooks/ask.ts`, tested in
+`tests/ask.test.ts`, and `tests/ask-flow.test.ts` runs `/ask` through the
 engine.
 
 ## The first minute
