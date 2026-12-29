@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### bet-on-your-agent 0.10.1
+
+- **A dialog that opens early in a turn is no longer lost.** Claude Code can open a dialog, or call a tool, before bet-on-your-agent has finished setting up the turn, and even before its turn.start hook runs. That dialog was wiped when the turn's setup replaced the open turn, so the bet could be scored as though Claude didn't ask. The dialog is now kept, and an early tool call still closes bets. A dialog between turns still counts for no turn.
+- **Two overlapping questions no longer count one dialog twice.** Each permission request for an AskUserQuestion is matched to the question with the same words when the question comes back. A question refused before it showed doesn't take the request of another question.
+- **The /ask usage line explains both choices.** It is now `/ask need|solo · need: Claude asks you · solo: no`.
+- **New tests** cover a permission request taken by only one question, two saved histories that differ only in `askBet`, and the order in which a refused question ends.
+
 ### bet-on-your-agent 0.10.0
 
 - **Bet on whether Claude needs you this turn (bet-ask).** `/ask need` or `/ask solo` bets on whether Claude stops to ask you something this turn, and doesn't interrupt the turn. Case doesn't matter. It replies `ask set · need · revealed when Claude stops`. A new `/ask` replaces the bet until Claude's first tool call of the turn or the first time it asks, whichever comes first. A tool call closes bets when it starts, not when it ends. After that, `/ask` replies `bets closed · Claude already started`, whatever is typed after it. A `/ask` typed between turns is the bet for the next turn. When the turn stops, one line such as `ask hit · said need · Claude asked 2×` or `ask miss · said need · Claude didn't ask` scores the bet. It fits 80 columns and is cut to the width in a narrower terminal, with `×` counted two columns wide. Anything other than `need` or `solo` gets `/ask need|solo · need means Claude stops to ask you`, and a bet already placed stays. With no bet, nothing is printed.

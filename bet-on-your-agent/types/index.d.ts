@@ -303,6 +303,17 @@ export type OpenBet = {
    * refused, one moved to the background, or a subagent's. Absent until one has.
    */
   callLast?: ExitColor
+  /**
+   * The turn `askSaid`, `askToolsStarted` and `askDialogs` are for, as `/ask`
+   * names it. Absent when that is `turnId`.
+   *
+   * Claude doesn't wait for turn.start, so a turn can have its first tool
+   * call or dialog before that hook has opened it here. Those three are then
+   * the new turn's already, and everything else is still the turn before's.
+   * It is the new turn's id, or a name made for it when the call came before
+   * the hook did. That name stays once the turn is open.
+   */
+  askTurn?: string
   /** What this turn's `/ask` bet names; absent until one is placed. */
   askSaid?: AskGuess
   /**

@@ -135,11 +135,20 @@ const engineBottom = ($: Engine, on: On, entries: Record<string, unknown> = {}) 
   const holds = new Map<string, { gate: Promise<void>; reach: () => void }>()
   /** Calls, by key, whose permission check asks and nobody answers: refused, as a No at the dialog is. */
   const askFor = new Set<string>()
+  /** Waits here once when a test holds `key`, until it lets go. */
+  const waitIfHeld = async (key: string) => {
+    const held = holds.get(key)
+    if (held === undefined) return
+    holds.delete(key)
+    held.reach()
+    await held.gate
+  }
   // No store file here: a repair must not go looking at the real store files.
   on('env.get', ($$, e) => ({ value: e.name === 'CLAUDE_CONFIG_DIR' ? '/tmp/bet-ask-flow' : undefined }))
   on('fs.exists', () => ({ value: false }))
   on('session.root', () => ({ value: ROOT }))
-  on('store.get', ($$, e) => {
+  on('store.get', async ($$, e) => {
+    await waitIfHeld(`store.get:${e.key}`)
     if (state.failReads) throw new Error('EIO: store unreadable for a moment')
 
     return { value: data[e.key] }
@@ -163,6 +172,7 @@ const engineBottom = ($: Engine, on: On, entries: Record<string, unknown> = {}) 
 
     return { value: { command: e.name } }
   })
+  on('prompt.submit', ($$, e) => ({ text: e.text }))
   on('turn.start', ($$, e) => ({ turnId: e.turnId }))
   on('turn.complete', ($$, e) => ({ text: e.answer }))
   on('process.run', ($$, e) => (e.argv.join(' ').includes('--show-toplevel') ? ran(`${ROOT}\n`) : ran('')))
@@ -171,12 +181,7 @@ const engineBottom = ($: Engine, on: On, entries: Record<string, unknown> = {}) 
   )
   on('classic.PermissionRequest', async ($$, e) => {
     requests.push(e)
-    const held = holds.get(`PermissionRequest:${e.tool_name}`)
-    if (held !== undefined) {
-      holds.delete(`PermissionRequest:${e.tool_name}`)
-      held.reach()
-      await held.gate
-    }
+    await waitIfHeld(`PermissionRequest:${e.tool_name}`)
 
     return state.permissionAnswer
   })
@@ -187,12 +192,7 @@ const engineBottom = ($: Engine, on: On, entries: Record<string, unknown> = {}) 
     const args = e as unknown as Record<string, unknown>
     const tool = String(args.tool)
     const key = keyOf(tool, args)
-    const held = holds.get(key)
-    if (held !== undefined) {
-      holds.delete(key)
-      held.reach()
-      await held.gate
-    }
+    await waitIfHeld(key)
     const agent = typeof args.agentId === 'string' ? { agent_id: args.agentId } : {}
     for (const dialog of DIALOGS[key] ?? []) {
       if (dialog === 'permission') await $.classic.PermissionRequest({ tool_name: tool, tool_input: {}, ...agent })
@@ -213,7 +213,8 @@ const engineBottom = ($: Engine, on: On, entries: Record<string, unknown> = {}) 
    * keeps it, until `release()`. `reached` resolves once the call is there,
    * past every plugin's own start of it. `PermissionRequest:<tool>` holds the
    * next permission request for that tool at the hooks beneath, as a slow
-   * settings hook keeps it, the dialog already open.
+   * settings hook keeps it, the dialog already open. `store.get:<key>` holds
+   * the next read of that stored value.
    */
   const hold = (key: string) => {
     let release = () => {}
@@ -261,6 +262,26 @@ const ask = async ($: Engine, args: string): Promise<string> => {
   return typeof result === 'object' && result !== null && 'text' in result ? String(result.text) : String(result)
 }
 
+/**
+ * A main turn that has begun while turn.start is still reading: held at its
+ * read of the daily challenges, before it opens the turn. Claude Code doesn't
+ * wait for that hook, so tool calls, dialogs and an `/ask` can come first.
+ * The function answered lets it finish.
+ */
+const beginSlowly = async ($: Engine, hold: ReturnType<typeof engineBottom>['hold'], turnId: string) => {
+  const reading = hold('store.get:dailyChallenges')
+  const beginning = begin($, turnId)
+  await reading.reached
+
+  return async () => {
+    reading.release()
+    await beginning
+  }
+}
+
+/** The person sends a prompt: the engine tells plugins before the turn begins. */
+const send = ($: Engine) => $.prompt.submit({ text: 'fix the build', wait: false, origin: { kind: 'composer' } })
+
 type Loop = { agentId?: string }
 
 /** One Bash call, Claude's own unless an `agentId` says it is a subagent's. */
@@ -287,6 +308,10 @@ const question = ($: Engine, first: string, extra: Loop & { more?: string[] } = 
 /** A permission dialog opening, as the engine raises it, a subagent's when `agentId` is given. */
 const permission = ($: Engine, tool = 'Bash', agentId?: string) =>
   $.classic.PermissionRequest({ tool_name: tool, tool_input: {}, ...(agentId === undefined ? {} : { agent_id: agentId }) })
+
+/** A question's own permission request, with the words it puts to the person, as its dialog opens. */
+const questionAsks = ($: Engine, words: string) =>
+  $.classic.PermissionRequest({ tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: words }] } })
 
 /** An MCP server's form opening, as the engine raises it. */
 const elicit = ($: Engine, mode: 'form' | 'url' = 'form', agentId?: string) =>
@@ -465,6 +490,165 @@ test('a question a hook denied, a rule or a settings hook refused, or that faile
   for (const first of ['DENYME?', 'RULE?', 'BLOCK?', 'BROKEN?']) await question($, first)
   await finish($, 'turn-1')
   expect(askLines()).toEqual(["ask hit · said solo · Claude didn't ask"])
+})
+
+test('two questions out at once, one of them refused before it showed: the one dialog counts once', async ($, on) => {
+  const { data, hold, askLines } = engineBottom($, on)
+  await start($)
+  // Denied by a hook, refused by a rule or a settings hook, or malformed: none of these four showed a dialog.
+  for (const [at, unseen] of ['DENYME?', 'RULE?', 'BLOCK?', 'BROKEN?'].entries()) {
+    await begin($, `turn-${at}`)
+    await ask($, 'solo')
+    const slow = hold(`AskUserQuestion:${unseen}`)
+    const first = question($, unseen)
+    await slow.reached
+    // The second one shows its dialog, through its own permission request, and is answered first.
+    await question($, 'Which color?')
+    slow.release()
+    await first
+    await finish($, `turn-${at}`)
+    expect(lastTurn(data)?.askBet).toEqual({ said: 'solo', asked: 1, hit: false })
+  }
+  expect(askLines()).toEqual(Array.from({ length: 4 }, () => 'ask miss · said solo · Claude asked 1×'))
+})
+
+test('two question dialogs open at once, each with its own permission request, are two', async ($, on) => {
+  const { hold, askLines } = engineBottom($, on)
+  await start($)
+  await begin($, 'turn-1')
+  await ask($, 'need')
+  // The first dialog is up when the second one opens.
+  const slow = hold('PermissionRequest:AskUserQuestion')
+  const first = question($, 'Which color?')
+  await slow.reached
+  await question($, 'NO?')
+  slow.release()
+  await first
+  await finish($, 'turn-1')
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 2×'])
+})
+
+test('two question dialogs one after the other, the question that started first showing last, are two', async ($, on) => {
+  const { hold, askLines } = engineBottom($, on)
+  await start($)
+  await begin($, 'turn-1')
+  await ask($, 'need')
+  const slow = hold('AskUserQuestion:Which color?')
+  const first = question($, 'Which color?')
+  await slow.reached
+  // Asked, and answered, before the first one's own dialog opens.
+  await question($, 'NO?')
+  slow.release()
+  await first
+  await finish($, 'turn-1')
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 2×'])
+})
+
+test('two question dialogs, only one of them with a permission request, are two', async ($, on) => {
+  const { hold, askLines } = engineBottom($, on)
+  await start($)
+  // The one with no request comes back before the other one shows.
+  await begin($, 'turn-1')
+  await ask($, 'need')
+  const slow = hold('AskUserQuestion:Which color?')
+  const first = question($, 'Which color?')
+  await slow.reached
+  await question($, 'Which fruit?')
+  slow.release()
+  await first
+  await finish($, 'turn-1')
+  // And while the other one's dialog is up.
+  await begin($, 'turn-2')
+  await ask($, 'need')
+  const up = hold('PermissionRequest:AskUserQuestion')
+  const showing = question($, 'Which color?')
+  await up.reached
+  await question($, 'Which fruit?')
+  up.release()
+  await showing
+  await finish($, 'turn-2')
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 2×', 'ask hit · said need · Claude asked 2×'])
+})
+
+test('a question shown with no permission request counts at once, though another question is up with one', async ($, on) => {
+  const { data, state, hold } = engineBottom($, on)
+  state.questionsAsk = false
+  let dialogs = 0
+  on('state.set', async ($$, e, next) => {
+    if (e.plugin === 'bet-on-your-agent' && e.key === 'open') {
+      dialogs = (e.value as { askDialogs?: number } | null)?.askDialogs ?? 0
+    }
+
+    return next(e)
+  })
+  await start($)
+  await begin($, 'turn-1')
+  await ask($, 'need')
+  const fruit = hold('AskUserQuestion:Which fruit?')
+  const color = hold('AskUserQuestion:Which color?')
+  const first = question($, 'Which fruit?')
+  await fruit.reached
+  const second = question($, 'Which color?')
+  await color.reached
+  // The second question's dialog comes with a permission request.
+  await questionAsks($, 'Which color?')
+  expect(dialogs).toBe(1)
+  // The first one showed with none: the other question's request is not its own.
+  fruit.release()
+  await first
+  expect(dialogs).toBe(2)
+  color.release()
+  await second
+  expect(dialogs).toBe(2)
+  await finish($, 'turn-1')
+  expect(lastTurn(data)?.askBet).toEqual({ said: 'need', asked: 2, hit: true })
+})
+
+test('a question a hook reworded on its way to the person still counts once', async ($, on) => {
+  const { state, hold, askLines } = engineBottom($, on)
+  state.questionsAsk = false
+  await start($)
+  await begin($, 'turn-1')
+  await ask($, 'need')
+  const slow = hold('AskUserQuestion:Which color?')
+  const asking = question($, 'Which color?')
+  await slow.reached
+  // The permission request carries the words the person reads, not the ones Claude sent.
+  await questionAsks($, 'Which color, please?')
+  slow.release()
+  await asking
+  await finish($, 'turn-1')
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 1×'])
+})
+
+test('a refused question with no permission request keeps bets closed the whole way through', async ($, on) => {
+  const { state, askLines } = engineBottom($, on)
+  state.questionsAsk = false
+  // Tries a bet each time the open turn changes while the question runs: its
+  // call gives its count back as the dialog is counted, and bets must not
+  // open in between.
+  const tried: string[] = []
+  let isWatching = false
+  on('state.set', async ($$, e, next) => {
+    const set = await next(e)
+    if (isWatching && e.plugin === 'bet-on-your-agent' && e.key === 'open') {
+      isWatching = false
+      tried.push(await ask($, 'need'))
+      isWatching = true
+    }
+
+    return set
+  })
+  await start($)
+  await begin($, 'turn-1')
+  await ask($, 'solo')
+  isWatching = true
+  await question($, 'NO?')
+  isWatching = false
+  expect(tried.length).toBeGreaterThan(1)
+  for (const reply of tried) expect(reply).toBe(ASK_CLOSED_LINE)
+  await finish($, 'turn-1')
+  expect(askLines()).toEqual(['ask miss · said solo · Claude asked 1×'])
 })
 
 test("a subagent's question counts too, from its permission request or its own result", async ($, on) => {
@@ -922,6 +1106,458 @@ test('a dialog between turns counts for no turn and leaves the bet waiting for t
   expect(askLines()).toEqual(["ask hit · said solo · Claude didn't ask", "ask miss · said need · Claude didn't ask"])
 })
 
+test("a dialog between turns counts for no turn, Claude's own question included, and an early one in the next turn still counts", async ($, on) => {
+  const { hold, askLines } = engineBottom($, on)
+  await start($)
+  await begin($, 'turn-1')
+  await finish($, 'turn-1')
+  await ask($, 'need')
+  await permission($, 'Bash', 'agent-1')
+  await elicit($, 'form')
+  await question($, 'Which color?')
+  // They neither close bets nor count.
+  expect(await ask($, 'solo')).toBe(SET_SOLO)
+  const opened = await beginSlowly($, hold, 'turn-2')
+  expect(await ask($, 'need')).toBe(SET_NEED)
+  await permission($, 'Bash', 'agent-1')
+  await opened()
+  await finish($, 'turn-2')
+  // And a turn after dialogs between turns that has none of its own.
+  await elicit($, 'form')
+  await ask($, 'solo')
+  await begin($, 'turn-3')
+  await finish($, 'turn-3')
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 1×', "ask hit · said solo · Claude didn't ask"])
+})
+
+test('a permission dialog that opens before turn.start is done counts, on the first turn and on a later one', async ($, on) => {
+  const { data, hold, askLines } = engineBottom($, on)
+  await start($)
+  for (const [turnId, said] of [
+    ['turn-1', 'need'],
+    ['turn-2', 'solo'],
+  ] as const) {
+    await ask($, said)
+    const opened = await beginSlowly($, hold, turnId)
+    await bash($, 'touch out.txt')
+    await opened()
+    await finish($, turnId)
+  }
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 1×', 'ask miss · said solo · Claude asked 1×'])
+  const turns = data.turns as Record<string, unknown>[]
+  expect(turns.map(one => one.askBet)).toEqual([
+    { said: 'need', asked: 1, hit: true },
+    { said: 'solo', asked: 1, hit: false },
+  ])
+})
+
+test('an MCP form that opens before turn.start is done counts, on the first turn and on a later one', async ($, on) => {
+  const { hold, askLines } = engineBottom($, on)
+  await start($)
+  for (const turnId of ['turn-1', 'turn-2']) {
+    await ask($, 'need')
+    const opened = await beginSlowly($, hold, turnId)
+    await elicit($, 'form')
+    await opened()
+    // And one more once the turn is open: the two add up.
+    await elicit($, 'url')
+    await finish($, turnId)
+  }
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 2×', 'ask hit · said need · Claude asked 2×'])
+})
+
+test('a question that opens before turn.start is done counts once, with or without a permission request', async ($, on) => {
+  const { state, hold, askLines } = engineBottom($, on)
+  await start($)
+  const turns = [
+    ['turn-1', true],
+    ['turn-2', false],
+    ['turn-3', true],
+  ] as const
+  for (const [turnId, questionsAsk] of turns) {
+    state.questionsAsk = questionsAsk
+    await ask($, 'need')
+    const opened = await beginSlowly($, hold, turnId)
+    await question($, 'Which color?')
+    await opened()
+    await finish($, turnId)
+  }
+  expect(askLines()).toEqual(turns.map(() => 'ask hit · said need · Claude asked 1×'))
+})
+
+test('a question asked before turn.start is done and answered after it counts once, on the first turn and on a later one', async ($, on) => {
+  const { state, hold, askLines } = engineBottom($, on)
+  await start($)
+  const turns = [
+    ['turn-1', false],
+    ['turn-2', false],
+    ['turn-3', true],
+  ] as const
+  for (const [turnId, questionsAsk] of turns) {
+    state.questionsAsk = questionsAsk
+    await ask($, 'need')
+    const opened = await beginSlowly($, hold, turnId)
+    const slow = hold(questionsAsk ? 'PermissionRequest:AskUserQuestion' : 'AskUserQuestion:Which color?')
+    const asking = question($, 'Which color?')
+    await slow.reached
+    await opened()
+    slow.release()
+    await asking
+    await finish($, turnId)
+  }
+  expect(askLines()).toEqual(turns.map(() => 'ask hit · said need · Claude asked 1×'))
+})
+
+test('an early dialog a hook beneath answers never showed: it neither counts nor closes bets', async ($, on) => {
+  const { state, hold, askLines } = engineBottom($, on)
+  state.permissionAnswer = { decision: { behavior: 'allow' } }
+  state.elicitationAnswer = { block: 'declined by a settings hook' }
+  await start($)
+  // Answered while turn.start is still reading, on the first turn and on a later one.
+  for (const turnId of ['turn-1', 'turn-2']) {
+    const opened = await beginSlowly($, hold, turnId)
+    await permission($, 'Bash', 'agent-1')
+    await elicit($, 'form')
+    expect(await ask($, 'need')).toBe(SET_NEED)
+    await opened()
+    expect(await ask($, 'solo')).toBe(SET_SOLO)
+    await finish($, turnId)
+  }
+  // Asked while it is still reading, and answered once the turn is open: only a dialog of the turn's own is left.
+  for (const [turnId, asked] of [
+    ['turn-3', 0],
+    ['turn-4', 1],
+  ] as const) {
+    await ask($, 'solo')
+    const opened = await beginSlowly($, hold, turnId)
+    const slow = hold('PermissionRequest:Bash')
+    const opening = permission($, 'Bash', 'agent-1')
+    await slow.reached
+    expect(await ask($, 'need')).toBe(ASK_CLOSED_LINE)
+    await opened()
+    expect(await ask($, 'need')).toBe(ASK_CLOSED_LINE)
+    slow.release()
+    await opening
+    expect(await ask($, 'solo')).toBe(SET_SOLO)
+    state.permissionAnswer = {}
+    if (asked > 0) await permission($, 'Read', 'agent-1')
+    state.permissionAnswer = { decision: { behavior: 'allow' } }
+    await finish($, turnId)
+  }
+  expect(askLines()).toEqual([
+    "ask hit · said solo · Claude didn't ask",
+    "ask hit · said solo · Claude didn't ask",
+    "ask hit · said solo · Claude didn't ask",
+    'ask miss · said solo · Claude asked 1×',
+  ])
+})
+
+test('an early tool call or dialog closes bets as it starts, and they stay closed once turn.start is done', async ($, on) => {
+  const { hold, askLines } = engineBottom($, on)
+  await start($)
+  const firsts = [
+    () => read($, '/repo/src/a.ts'),
+    () => question($, 'Which color?'),
+    () => permission($, 'Bash', 'agent-1'),
+    () => elicit($, 'form'),
+  ]
+  for (const [at, first] of firsts.entries()) {
+    await ask($, 'need')
+    const opened = await beginSlowly($, hold, `turn-${at}`)
+    await first()
+    // Closed whatever is typed, and nothing typed now waits for the next turn.
+    for (const args of ['solo', '', 'needs']) expect(await ask($, args)).toBe(ASK_CLOSED_LINE)
+    await opened()
+    for (const args of ['solo', '', 'needs']) expect(await ask($, args)).toBe(ASK_CLOSED_LINE)
+    await finish($, `turn-${at}`)
+  }
+  expect(askLines()).toEqual([
+    "ask miss · said need · Claude didn't ask",
+    'ask hit · said need · Claude asked 1×',
+    'ask hit · said need · Claude asked 1×',
+    'ask hit · said need · Claude asked 1×',
+  ])
+  await begin($, 'turn-9')
+  await finish($, 'turn-9')
+  expect(askLines()).toHaveLength(4)
+})
+
+test('an early tool call that did not run opens bets again, whether it comes back before turn.start is done or after', async ($, on) => {
+  const { hold, askLines } = engineBottom($, on)
+  await start($)
+  await ask($, 'need')
+  const opened = await beginSlowly($, hold, 'turn-1')
+  await bash($, 'echo DENYME')
+  await read($, '/repo/BLOCKME.txt')
+  expect(await ask($, 'solo')).toBe(SET_SOLO)
+  await opened()
+  expect(await ask($, 'need')).toBe(SET_NEED)
+  await finish($, 'turn-1')
+  // Back only once the turn is open.
+  await ask($, 'need')
+  const openedToo = await beginSlowly($, hold, 'turn-2')
+  const slow = hold('Bash:echo DENYME')
+  const denied = bash($, 'echo DENYME')
+  await slow.reached
+  expect(await ask($, 'solo')).toBe(ASK_CLOSED_LINE)
+  await openedToo()
+  expect(await ask($, 'solo')).toBe(ASK_CLOSED_LINE)
+  slow.release()
+  await denied
+  expect(await ask($, 'solo')).toBe(SET_SOLO)
+  await finish($, 'turn-2')
+  expect(askLines()).toEqual(["ask miss · said need · Claude didn't ask", "ask hit · said solo · Claude didn't ask"])
+})
+
+test('a bet typed before turn.start is done is for this turn, and replaces the one placed between turns', async ($, on) => {
+  const { data, hold, askLines } = engineBottom($, on)
+  await start($)
+  await ask($, 'solo')
+  const opened = await beginSlowly($, hold, 'turn-1')
+  expect(await ask($, 'need')).toBe(SET_NEED)
+  // Then the first dialog, still before turn.start is done: the bet stands, and is scored on it.
+  await bash($, 'touch out.txt')
+  await opened()
+  await finish($, 'turn-1')
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 1×'])
+  expect(await lastAskBet(data)).toEqual({ said: 'need', asked: 1, hit: true })
+  // Used once: nothing is left waiting for the next turn.
+  await begin($, 'turn-2')
+  await finish($, 'turn-2')
+  expect(askLines()).toHaveLength(1)
+})
+
+test("a subagent's turn.start changes nothing while the main turn's is still reading, nor between turns", async ($, on) => {
+  const { hold, askLines } = engineBottom($, on)
+  await start($)
+  await ask($, 'need')
+  const opened = await beginSlowly($, hold, 'turn-1')
+  await bash($, 'touch out.txt')
+  await begin($, 'sub-1', 'agent-1')
+  await bash($, 'touch two.txt', { agentId: 'agent-1' })
+  await finish($, 'sub-1', 10 * SECOND, { agentId: 'agent-1' })
+  await opened()
+  await finish($, 'turn-1')
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 2×'])
+  // A background agent's turn, between turns: its dialog is for no turn.
+  await begin($, 'sub-2', 'agent-2')
+  await permission($, 'Bash', 'agent-2')
+  await finish($, 'sub-2', 10 * SECOND, { agentId: 'agent-2' })
+  expect(await ask($, 'solo')).toBe(SET_SOLO)
+  await begin($, 'turn-2')
+  await finish($, 'turn-2')
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 2×', "ask hit · said solo · Claude didn't ask"])
+})
+
+test('an interrupted turn whose dialog came early scores nothing, and leaves the next turn none of it', async ($, on) => {
+  const { data, hold, askLines } = engineBottom($, on)
+  await start($)
+  await ask($, 'need')
+  const opened = await beginSlowly($, hold, 'turn-1')
+  await bash($, 'touch out.txt')
+  await opened()
+  await finish($, 'turn-1', MINUTE, { isAborted: true })
+  expect(await ask($, 'solo')).toBe(SET_SOLO)
+  await begin($, 'turn-2')
+  expect(await ask($, 'solo')).toBe(SET_SOLO)
+  await finish($, 'turn-2')
+  expect(askLines()).toEqual([INTERRUPTED_LINE, "ask hit · said solo · Claude didn't ask"])
+  expect((data.turns as Record<string, unknown>[]).map(one => one.askBet)).toEqual([undefined, { said: 'solo', asked: 0, hit: true }])
+})
+
+test('an early dialog leaves /files, /clock and /call open, and the turn its own', async ($, on) => {
+  const { data, hold, logged, askLines } = engineBottom($, on)
+  await start($)
+  await ask($, 'need')
+  const opened = await beginSlowly($, hold, 'turn-1')
+  await permission($, 'Bash', 'agent-1')
+  await opened()
+  const run = async (command: string, args: string) =>
+    ((await $.command.run({ command, args, text: `/${command} ${args}` } as never)) as { text?: string }).text
+  expect(await run('files', 'src/a.ts')).toBe('1 file on the line · revealed when Claude stops')
+  expect(await run('clock', '2m')).toBe('clock set · 2m · revealed when Claude stops')
+  expect(await run('call', 'green')).toBe('call set · green · revealed when Claude stops')
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/src/a.ts`, old_string: 'x', new_string: 'y' } as never)
+  await bash($, 'true')
+  await finish($, 'turn-1', 101 * SECOND)
+  expect(logged).toContain('files hit 1/1 · src/a.ts ✓')
+  expect(logged).toContain('clock hit · said 2m · took 1m 41s')
+  expect(logged).toContain('call hit · said green · last Bash green')
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 1×'])
+  const turn = lastTurn(data)
+  expect(turn?.turnId).toBe('turn-1')
+  expect(turn?.ask).toBe('fix the build')
+  expect(turn?.files).toBe(1)
+  expect(turn?.toolCalls).toBe(2)
+})
+
+/*
+ * turn.start goes through the plugins one by one. One loaded above this one
+ * can hold it for a second or more, and Claude doesn't wait: with eight rooms
+ * above, a fast model's first dialog came first, live on 2.1.319 and 2.1.358.
+ * The tests below send the prompt, let Claude work, and only then begin the turn.
+ */
+
+test('a dialog that opens before turn.start even reaches this plugin counts, on the first turn and on a later one', async ($, on) => {
+  const { data, askLines } = engineBottom($, on)
+  await start($)
+  for (const [turnId, said] of [
+    ['turn-1', 'need'],
+    ['turn-2', 'solo'],
+  ] as const) {
+    await ask($, said)
+    await send($)
+    await bash($, 'touch out.txt')
+    await begin($, turnId)
+    await finish($, turnId)
+  }
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 1×', 'ask miss · said solo · Claude asked 1×'])
+  expect((data.turns as Record<string, unknown>[]).map(one => one.askBet)).toEqual([
+    { said: 'need', asked: 1, hit: true },
+    { said: 'solo', asked: 1, hit: false },
+  ])
+  // And the turn after them, with none, starts from none.
+  await ask($, 'solo')
+  await send($)
+  await bash($, 'true')
+  await begin($, 'turn-3')
+  await finish($, 'turn-3')
+  expect(askLines().at(-1)).toBe("ask hit · said solo · Claude didn't ask")
+})
+
+test('dialogs before turn.start reaches this plugin, while it reads and after it add up', async ($, on) => {
+  const { state, hold, askLines } = engineBottom($, on)
+  await start($)
+  for (const questionsAsk of [true, false]) {
+    state.questionsAsk = questionsAsk
+    const turnId = `turn-${String(questionsAsk)}`
+    await ask($, 'need')
+    await send($)
+    await $.tool.call({ tool: 'mcp__elicit__ask_name' } as never)
+    // A question still open when the turn opens, and one of a subagent's own.
+    const slow = hold(questionsAsk ? 'PermissionRequest:AskUserQuestion' : 'AskUserQuestion:Which color?')
+    const asking = question($, 'Which color?')
+    await slow.reached
+    const opened = await beginSlowly($, hold, turnId)
+    await question($, 'NO?', { agentId: 'agent-1' })
+    await opened()
+    slow.release()
+    await asking
+    await bash($, 'touch two.txt')
+    await finish($, turnId)
+  }
+  // The MCP tool's dialog and its form, the two questions, and the last command's dialog.
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 5×', 'ask hit · said need · Claude asked 5×'])
+})
+
+test("Claude's own call closes bets before turn.start reaches this plugin, and opens them again if it did not run", async ($, on) => {
+  const { hold, askLines } = engineBottom($, on)
+  await start($)
+  await ask($, 'need')
+  await send($)
+  await read($, '/repo/src/a.ts')
+  for (const args of ['solo', '', 'needs']) expect(await ask($, args)).toBe(ASK_CLOSED_LINE)
+  await begin($, 'turn-1')
+  for (const args of ['solo', '', 'needs']) expect(await ask($, args)).toBe(ASK_CLOSED_LINE)
+  await finish($, 'turn-1')
+  // Denied by a hook: a bet typed then is this turn's, and is the newest one.
+  await ask($, 'need')
+  await send($)
+  await bash($, 'echo DENYME')
+  expect(await ask($, 'solo')).toBe(SET_SOLO)
+  await begin($, 'turn-2')
+  await finish($, 'turn-2')
+  // Denied, or answered by a hook in the person's place, only once the turn is open.
+  await ask($, 'need')
+  await send($)
+  const slow = hold('Bash:echo DENYME')
+  const denied = bash($, 'echo DENYME')
+  await slow.reached
+  await begin($, 'turn-3')
+  expect(await ask($, 'solo')).toBe(ASK_CLOSED_LINE)
+  slow.release()
+  await denied
+  expect(await ask($, 'solo')).toBe(SET_SOLO)
+  await finish($, 'turn-3')
+  expect(askLines()).toEqual([
+    "ask miss · said need · Claude didn't ask",
+    "ask hit · said solo · Claude didn't ask",
+    "ask hit · said solo · Claude didn't ask",
+  ])
+  // Nothing typed above is left waiting.
+  await begin($, 'turn-4')
+  await finish($, 'turn-4')
+  expect(askLines()).toHaveLength(3)
+})
+
+test('a dialog that opened before turn.start reached this plugin, and that a hook then answered, is taken back', async ($, on) => {
+  const { state, hold, askLines } = engineBottom($, on)
+  state.permissionAnswer = { decision: { behavior: 'allow' } }
+  await start($)
+  await ask($, 'solo')
+  await send($)
+  // Claude's own call, then a subagent's dialog that is answered only once the turn is open.
+  await bash($, 'touch out.txt')
+  const slow = hold('PermissionRequest:Read')
+  const opening = permission($, 'Read', 'agent-1')
+  await slow.reached
+  await begin($, 'turn-1')
+  slow.release()
+  await opening
+  await finish($, 'turn-1')
+  expect(askLines()).toEqual(["ask hit · said solo · Claude didn't ask"])
+})
+
+test('a prompt queued in one turn starts the next: its dialog counts there, before turn.start reaches this plugin', async ($, on) => {
+  const { askLines } = engineBottom($, on)
+  await start($)
+  await send($)
+  await begin($, 'turn-1')
+  await ask($, 'solo')
+  await send($)
+  await finish($, 'turn-1')
+  await ask($, 'need')
+  await bash($, 'touch out.txt')
+  await begin($, 'turn-2')
+  await finish($, 'turn-2')
+  expect(askLines()).toEqual(["ask hit · said solo · Claude didn't ask", 'ask hit · said need · Claude asked 1×'])
+})
+
+test("a sent prompt alone starts no turn: until Claude's own call, a dialog is still between turns", async ($, on) => {
+  const { askLines } = engineBottom($, on)
+  await start($)
+  await begin($, 'turn-1')
+  await finish($, 'turn-1')
+  await ask($, 'solo')
+  await send($)
+  // A background agent's calls and dialogs, just after the prompt.
+  await bash($, 'touch out.txt', { agentId: 'agent-1' })
+  await elicit($, 'form', 'agent-1')
+  expect(await ask($, 'need')).toBe(SET_NEED)
+  await begin($, 'turn-2')
+  await finish($, 'turn-2')
+  expect(askLines()).toEqual(["ask miss · said need · Claude didn't ask"])
+})
+
+test('a turn whose turn.start never came leaves its dialogs to none, the next early turn included', async ($, on) => {
+  const { askLines } = engineBottom($, on)
+  await start($)
+  for (const lost of ['turn-1', 'turn-2']) {
+    await send($)
+    await bash($, 'touch out.txt')
+    await finish($, lost)
+  }
+  await ask($, 'need')
+  await send($)
+  await bash($, 'touch out.txt')
+  await begin($, 'turn-3')
+  await finish($, 'turn-3')
+  await ask($, 'solo')
+  await begin($, 'turn-4')
+  await finish($, 'turn-4')
+  expect(askLines()).toEqual(['ask hit · said need · Claude asked 1×', "ask hit · said solo · Claude didn't ask"])
+})
+
 test('a question still out when its turn ended does not count toward the next turn', async ($, on) => {
   const { state, hold, askLines } = engineBottom($, on)
   state.questionsAsk = false
@@ -1255,4 +1891,31 @@ test('an /ask bet leaves the confidence bet, the file count, the tool-call count
   const challenges = data.dailyChallenges as Record<string, unknown>[]
   expect(challenges).toHaveLength(1)
   expect(challenges[0]?.isNotTaken).toBe(true)
+})
+
+test('a saved history that changed only in its /ask bet is kept as the last one read, and an unchanged one is not kept again', async ($, on) => {
+  const { data } = engineBottom($, on)
+  const kept: unknown[] = []
+  on('state.set', async ($$, e, next) => {
+    if (e.plugin === 'bet-on-your-agent' && e.key === 'lastGoodTurns') kept.push(e.value)
+
+    return next(e)
+  })
+  await start($)
+  await begin($, 'turn-1')
+  await ask($, 'need')
+  await bash($, 'touch out.txt')
+  await finish($, 'turn-1')
+  const [turn] = data.turns as Record<string, unknown>[]
+  expect(turn?.askBet).toEqual({ said: 'need', asked: 1, hit: true })
+  // A session start reads the history again: nothing changed, so nothing is kept again.
+  const before = kept.length
+  await start($)
+  expect(kept).toHaveLength(before)
+  for (const askBet of [{ said: 'need', asked: 2, hit: true }, { said: 'solo', asked: 2, hit: false }, undefined]) {
+    data.turns = [{ ...turn, askBet }]
+    await start($)
+    expect(kept.at(-1)).toEqual([{ ...turn, askBet }])
+  }
+  expect(kept).toHaveLength(before + 3)
 })

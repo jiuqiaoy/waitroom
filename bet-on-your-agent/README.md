@@ -361,10 +361,12 @@ Claude asked when a dialog in this session waited on you during the turn: a
 permission prompt, a subagent's included, a question Claude puts to you with
 AskUserQuestion, a plan to approve, or a form from an MCP server. Each dialog
 counts once, even when you answer it at once, so one dialog with three
-questions in it is 1×. These don't count: a tool call your permission rules
-allow without a prompt, a call a hook denies before any prompt shows, a
-notification, and the idle prompt after a turn ends. A dialog that opens
-between turns, such as one from a subagent still running in the background,
+questions in it is 1×. This includes a dialog that opens as the turn begins,
+before the plugin has finished setting up that turn. These don't count: a
+tool call your permission rules allow without a prompt, a call a hook denies
+before any prompt shows, a notification, and the idle prompt after a turn
+ends. A dialog that opens between turns, such as one from a subagent still
+running in the background,
 counts for no turn.
 
 A tool call also has to have run to close bets. If a plugin's hook denied
@@ -378,7 +380,7 @@ the line is `turn interrupted · no score`. It is printed once, even when a
 `/clock` or `/call` bet is voided too. Either way the bet isn't scored and
 doesn't carry over to the next turn. With no bet, nothing is printed.
 
-Anything other than `need` or `solo` gets the usage line, `/ask need|solo · need means Claude stops to ask you`,
+Anything other than `need` or `solo` gets the usage line, `/ask need|solo · need: Claude asks you · solo: no`,
 and any bet already placed stays.
 
 The result is saved with the turn in the same bet history. Other bets don't
@@ -454,7 +456,7 @@ refused in other words still closes bets.
 
 ```
 claude plugin validate .     # manifest and hooks, as the engine reads them
-claude plugin test .         # 489 tests
+claude plugin test .         # 526 tests
 ```
 
 The scoring lives in `hooks/bet.ts` with no engine dependency and is tested
