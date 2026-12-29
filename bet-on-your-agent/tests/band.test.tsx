@@ -1423,9 +1423,12 @@ test('two turns on a healthy store both save, and no lock directory is left', as
 test('a healthy store is read without creating the lock', async ($, on) => {
   const store = diskStore(on, INLINE_STORE, '{}\n', {}, {}, undefined, true)
   await finishTurn($, 'healthy-read')
+  const madeToSave = [...store.mkdirs]
   await $.command.run({ command: 'bet' } as never)
 
-  expect(store.mkdirs).toEqual([])
+  // Reading makes no directory. Saving a turn makes the turn lock's own, never the engine's.
+  expect(store.mkdirs).toEqual(madeToSave)
+  expect(store.mkdirs).not.toContain(`${INLINE_STORE}.lock`)
   expect(store.files.has(`${INLINE_STORE}.lock`)).toBe(false)
 })
 
@@ -1447,7 +1450,7 @@ test('after a repair, the next turns save and no lock is left', async ($, on) =>
   expect(saved.turns?.map(one => one.turnId)).toEqual(['after-repair', 'next'])
   expect(store.files.get(`${INLINE_STORE}.bak`)).toBe('not json{')
   expect(store.files.has(`${INLINE_STORE}.lock`)).toBe(false)
-  expect(store.mkdirs).toEqual([])
+  expect(store.mkdirs).not.toContain(`${INLINE_STORE}.lock`)
 })
 
 test('a held lock skips the repair', async ($, on) => {
