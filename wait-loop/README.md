@@ -5,7 +5,7 @@ Claude ran `npm test` three times this turn, and it failed each time. wait-loop 
 It reports. It never blocks, stops, or changes a command.
 
 ```sh
-claude plugin marketplace add coindef/waitroom
+claude plugin marketplace add jiuqiaoy/waitroom
 claude plugin install wait-loop@waitroom
 ```
 

@@ -7,7 +7,7 @@ blocked on you and you're not at the terminal: a permission it is waiting on,
 or a question it asked. One reminder after 3 minutes, then quiet. macOS only.
 
 ```
-/plugin marketplace add coindef/waitroom
+/plugin marketplace add jiuqiaoy/waitroom
 ```
 ```
 /plugin install wait-notify@waitroom

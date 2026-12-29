@@ -10,7 +10,7 @@ A Claude Code plugin that asks you, once in a while, to take care of yourself
 during a long turn. Off by default.
 
 ```
-/plugin marketplace add coindef/waitroom
+/plugin marketplace add jiuqiaoy/waitroom
 ```
 ```
 /plugin install wait-breathe@waitroom

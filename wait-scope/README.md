@@ -7,7 +7,7 @@ set. **wait-scope shows what changed
 outside what you asked for.** Local only. It only warns.
 
 ```
-/plugin marketplace add coindef/waitroom
+/plugin marketplace add jiuqiaoy/waitroom
 ```
 ```
 /plugin install wait-scope@waitroom
