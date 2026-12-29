@@ -415,3 +415,65 @@ test('a green entry that is not a bet is left off its call, and the turn still r
   expect(view.calls.every(call => call.green === undefined)).toBe(true)
   expect(view.recorded).toBe(bad.length)
 })
+
+test('a turn with an /ask bet reads back its ask entry, as a copy', async () => {
+  const askBet = { said: 'need' as const, asked: 2, hit: true }
+  const records = [
+    turn(),
+    turn({ askBet }),
+    turn({ askBet: { said: 'solo', asked: 0, hit: true } }),
+    turn({ askBet: { said: 'solo', asked: 1, hit: false } }),
+    turn({ askBet: { said: 'need', asked: 0, hit: false } }),
+  ]
+  const view = betRecordOf(records)
+
+  expect(view.calls[0]?.ask).toBeUndefined()
+  expect(view.calls[0] !== undefined && 'ask' in view.calls[0]).toBe(false)
+  expect(view.calls[1]?.ask).toStrictEqual(askBet)
+  expect(view.calls[2]?.ask).toStrictEqual({ said: 'solo', asked: 0, hit: true })
+  expect(view.calls[3]?.ask).toStrictEqual({ said: 'solo', asked: 1, hit: false })
+  expect(view.calls[4]?.ask).toStrictEqual({ said: 'need', asked: 0, hit: false })
+  const handedBack = view.calls[1]?.ask
+  if (handedBack !== undefined) handedBack.asked = 9
+  expect(askBet.asked).toBe(2)
+  expect(records[1]?.askBet).toStrictEqual({ said: 'need', asked: 2, hit: true })
+  // Anything stored beside the three is left behind.
+  const extra = betRecordOf([turn({ askBet: { said: 'solo', asked: 0, hit: true, note: 'x' } } as never)])
+  expect(extra.calls[0]?.ask).toStrictEqual({ said: 'solo', asked: 0, hit: true })
+  // The turn's prompt stays on the turn, apart from the bet.
+  const prompted = betRecordOf([turn({ ask: 'fix the build', askBet })])
+  expect(prompted.turns[0]?.ask).toBe('fix the build')
+  expect(prompted.calls[0]?.ask).toStrictEqual(askBet)
+  // Out of the store it reads the same, and the calibration does not move for it.
+  expect(await readBetRecord(storeOf({ turns: records }).$)).toStrictEqual(betRecordOf(records))
+  expectReportNumbers(view, records)
+})
+
+test('an ask entry that is not a bet is left off its call, and the turn still reads', async () => {
+  const bad = [
+    null,
+    'need',
+    true,
+    ['need', 1, true],
+    {},
+    { said: 'need', asked: 1 },
+    { said: 'need', hit: true },
+    { asked: 1, hit: true },
+    { said: 'NEED', asked: 1, hit: true },
+    { said: 'yes', asked: 1, hit: true },
+    { said: 'green', asked: 0, hit: true },
+    { said: 'need', asked: -1, hit: false },
+    { said: 'need', asked: 1.5, hit: true },
+    { said: 'need', asked: '1', hit: true },
+    { said: 'need', asked: Number.NaN, hit: false },
+    { said: 'need', asked: Number.POSITIVE_INFINITY, hit: true },
+    { said: 'need', asked: null, hit: false },
+    { said: 'need', asked: 1, hit: 'yes' },
+    { said: 'need', asked: 1, hit: 1 },
+  ]
+  const view = betRecordOf(bad.map(askBet => turn({ askBet } as never)))
+
+  expect(view.calls).toHaveLength(bad.length)
+  expect(view.calls.every(call => call.ask === undefined)).toBe(true)
+  expect(view.recorded).toBe(bad.length)
+})

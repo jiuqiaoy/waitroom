@@ -6,6 +6,8 @@ import { REBUILT_NOTICE, repairPluginStore } from './store-file'
 import { TURNS_STORE_KEY } from './store-keys'
 
 import type {
+  AskBet,
+  AskGuess,
   BonusBucket,
   ClockBet,
   DailyChallengeRecord,
@@ -71,6 +73,20 @@ import {
   undoVerdict,
   VERDICT_CHROME,
 } from './bet'
+import type { ToolRan } from './ask'
+import {
+  ASK_CLOSED_LINE,
+  ASK_USAGE,
+  askAcceptedLine,
+  askRevealLine,
+  isAnswered,
+  parseAskBet,
+  QUESTION_TOOL,
+  questionLedger,
+  questionShown,
+  scoreAskBet,
+  toolDidRun,
+} from './ask'
 import type { BashRan } from './call'
 import {
   bashDidRun,
@@ -159,6 +175,11 @@ const pendingCallBet = atom(
   { plugin: 'bet-on-your-agent', key: 'pendingCallBet' } as const,
   null as ExitColor | null,
 )
+/** An `/ask` bet placed between turns, for the next main turn to take up. */
+const pendingAskBet = atom(
+  { plugin: 'bet-on-your-agent', key: 'pendingAskBet' } as const,
+  null as AskGuess | null,
+)
 /** When this session began, for the recap card's "this session" when it has no id. */
 const sessionStartedAt = atom(
   { plugin: 'bet-on-your-agent', key: 'sessionStartedAt' } as const,
@@ -206,6 +227,7 @@ const turnStamp = (one: TurnRecord): string =>
     one.filesBet === undefined ? '' : JSON.stringify(one.filesBet),
     one.clockBet === undefined ? '' : JSON.stringify(one.clockBet),
     one.greenBet === undefined ? '' : JSON.stringify(one.greenBet),
+    one.askBet === undefined ? '' : JSON.stringify(one.askBet),
   ].join('\u001f')
 
 const sameHistory = (left: readonly TurnRecord[], right: readonly TurnRecord[]): boolean => {
@@ -767,6 +789,174 @@ const endCallBash = async ($: EngineInterface, turnId: string, ran: BashRan) => 
 }
 
 /**
+ * This turn's `/ask` bet, scored against the dialogs that waited on the
+ * person and printed. Undefined when there was none, and on an interrupted
+ * turn, which says it scores nothing. `isInterruptLogged` is set when the
+ * `/clock` or `/call` bet already printed that line for this turn, so it is
+ * printed once. Never throws: a turn always ends, and its record is still
+ * written.
+ */
+const settleAskBet = (
+  $: EngineInterface,
+  bet: OpenBet,
+  e: { isAborted: boolean; reason?: string },
+  isInterruptLogged: boolean,
+): AskBet | undefined => {
+  if (bet.askSaid === undefined) return undefined
+  try {
+    if (isClockVoided(e)) {
+      if (!isInterruptLogged) $.ui.log(INTERRUPTED_LINE)
+
+      return undefined
+    }
+    const result = scoreAskBet(bet.askSaid, bet.askDialogs ?? 0)
+    $.ui.log(askRevealLine(result, lastColumns ?? DEFAULT_COLUMNS))
+
+    return result
+  } catch {
+    return undefined
+  }
+}
+
+/** `/ask` closes at Claude's first tool call that started and was not refused, or at the first dialog. */
+const isAskClosed = (bet: OpenBet): boolean => (bet.askToolsStarted ?? 0) > 0 || (bet.askDialogs ?? 0) > 0
+
+/** One `/ask`: the reply, and the bet placed, replaced or left as it was. */
+const placeAskBet = async ($: EngineInterface, args: unknown): Promise<string> => {
+  const isBusy = await read($, busy)
+  const bet = await read($, open)
+  if (isBusy && isAskClosed(bet)) return ASK_CLOSED_LINE
+  const said = parseAskBet(args)
+  if (said === undefined) return ASK_USAGE
+  // Between turns the bet waits for the next one.
+  if (!isBusy) {
+    await update($, pendingAskBet, () => said)
+
+    return askAcceptedLine(said)
+  }
+  // Checked again as the bet is written: a tool call or a dialog may have started since.
+  let isLate = false
+  await update($, open, now => {
+    isLate = isAskClosed(now)
+
+    return isLate ? now : { ...now, askSaid: said }
+  })
+
+  return isLate ? ASK_CLOSED_LINE : askAcceptedLine(said)
+}
+
+/**
+ * One of Claude's own tool calls is starting, whatever the tool: `/ask`
+ * closes now, not when the call ends, as `/call` does for a command. Answers
+ * the turn it was counted on, or undefined when the count could not be
+ * written. Between turns the count lands on a turn already settled, and
+ * changes nothing. Never throws: the call goes on as it would without the
+ * bet.
+ */
+const startAskTool = async ($: EngineInterface): Promise<string | undefined> => {
+  try {
+    let turnId: string | undefined
+    await update($, open, bet => {
+      turnId = bet.turnId
+
+      return { ...bet, askToolsStarted: (bet.askToolsStarted ?? 0) + 1 }
+    })
+
+    return turnId
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * That call came back, on the turn it was counted on. One that did not run,
+ * denied by a hook or refused by a rule, a settings hook or the person, gives
+ * its count back, which reopens bets when nothing else closed them. A No at
+ * a dialog still leaves that dialog counted. Never throws, and leaves the
+ * result as it was.
+ */
+const endAskTool = async ($: EngineInterface, turnId: string, ran: ToolRan) => {
+  try {
+    if (toolDidRun(ran)) return
+    await update($, open, bet =>
+      bet.turnId === turnId ? { ...bet, askToolsStarted: Math.max(0, (bet.askToolsStarted ?? 0) - 1) } : bet,
+    )
+  } catch {
+    // Read as a call that ran: bets stay closed.
+  }
+}
+
+/**
+ * A dialog that waits on the person is opening: it counts toward the open
+ * turn's `/ask` bet, and closes it. Answers the turn it was counted on, or
+ * undefined when the count could not be written. Between turns it lands on a
+ * turn already settled, and changes nothing: the next turn starts from none.
+ * Never throws.
+ */
+const startDialog = async ($: EngineInterface): Promise<string | undefined> => {
+  try {
+    let turnId: string | undefined
+    await update($, open, bet => {
+      turnId = bet.turnId
+
+      return { ...bet, askDialogs: (bet.askDialogs ?? 0) + 1 }
+    })
+
+    return turnId
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The hooks beneath answered that dialog in the person's place, so it never
+ * showed: its count is given back, on the turn it was counted on, which
+ * reopens bets when nothing else closed them. Never throws.
+ */
+const dropDialog = async ($: EngineInterface, turnId: string) => {
+  try {
+    await update($, open, bet =>
+      bet.turnId === turnId ? { ...bet, askDialogs: Math.max(0, (bet.askDialogs ?? 0) - 1) } : bet,
+    )
+  } catch {
+    // Left counted: the bet reads it as a dialog.
+  }
+}
+
+/** The questions in flight, so each one's dialog counts once (QuestionLedger). */
+const questions = questionLedger()
+
+type QuestionOut = { token: number; turnId: string | undefined }
+
+/**
+ * A question's call is starting, Claude's own or a subagent's: noted, with
+ * the turn it starts on, before anything can announce it. Never throws.
+ */
+const startQuestion = async ($: EngineInterface, agentId: string | undefined): Promise<QuestionOut> => {
+  const token = questions.start(agentId)
+  try {
+    return { token, turnId: (await read($, open)).turnId }
+  } catch {
+    return { token, turnId: undefined }
+  }
+}
+
+/**
+ * That question came back. One that no permission request counted, and
+ * that the person saw, counts as a dialog on the turn it started on, while
+ * that turn is open. Never throws, and leaves the result as it was.
+ */
+const endQuestion = async ($: EngineInterface, out: QuestionOut, ran: ToolRan) => {
+  const { token, turnId } = out
+  if (questions.end(token) || !questionShown(ran) || turnId === undefined) return
+  try {
+    await update($, open, bet => (bet.turnId === turnId ? { ...bet, askDialogs: (bet.askDialogs ?? 0) + 1 } : bet))
+  } catch {
+    // Not counted: the bet reads it as no dialog.
+  }
+}
+
+/**
  * Counts one tool call on the open main turn, whichever tool and whether or
  * not it was denied — the bonus question asks "how many", not "how many that
  * ran". The caller leaves out a call that carries an agentId: that call is a
@@ -980,6 +1170,16 @@ export const register: Register = (on, options) => {
     } catch {
       // The same: /files, /clock and the rest of the start are left as they were.
     }
+    try {
+      await $.command.register({
+        name: 'ask',
+        description: 'Bet on whether Claude needs you this turn',
+        argumentHint: '<need|solo>',
+        immediate: true,
+      })
+    } catch {
+      // The same: /files, /clock, /call and the rest of the start are left as they were.
+    }
     if (config.autoOpen) void $.ui.open({ id: PANE, title: 'Bet on your agent' }).catch(() => undefined)
     // Guarded: session.start fires again on every hot reload while $.state
     // survives it, so an unconditional write would move "this session" to
@@ -1000,6 +1200,8 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'clock' }, async ($, e) => ({ text: await placeClockBet($, e.args) }))
 
   on('command.run', { command: 'call' }, async ($, e) => ({ text: await placeCallBet($, e.args) }))
+
+  on('command.run', { command: 'ask' }, async ($, e) => ({ text: await placeAskBet($, e.args) }))
 
   on('command.run', { command: 'bet' }, async $ => {
     void $.ui.open({ id: PANE, title: 'Bet on your agent' }).catch(() => undefined)
@@ -1084,11 +1286,49 @@ export const register: Register = (on, options) => {
   // Unfiltered: every tool the main turn calls, not only the ones the hooks
   // above already watch for files, is a tool call toward the bonus question.
   // A call with an agentId is a subagent's and stays off this turn's count.
+  // /ask closes as one of Claude's own tool calls starts, whatever the tool,
+  // and reopens if that call did not run. A subagent's call alone leaves it
+  // open: only a dialog counts. A question's call, Claude's own or a
+  // subagent's, is counted from its result when no permission request
+  // counted its dialog.
   on('tool.call', async ($, e, next) => {
-    const ran = await next(e)
-    if (e.agentId === undefined) await noteToolCall($)
+    const askTurn = e.agentId === undefined ? await startAskTool($) : undefined
+    const question = e.tool === QUESTION_TOOL ? await startQuestion($, e.agentId) : undefined
+    try {
+      const ran = await next(e)
+      // Counted before the call gives its count back, so bets never reopen between the two.
+      if (question !== undefined) await endQuestion($, question, ran)
+      if (askTurn !== undefined) await endAskTool($, askTurn, ran)
+      if (e.agentId === undefined) await noteToolCall($)
 
-    return ran
+      return ran
+    } finally {
+      // A call that threw leaves no question open for a later request to announce.
+      if (question !== undefined) questions.end(question.token)
+    }
+  }).catch(($, e, next) => next(e))
+
+  // A permission request comes as its dialog opens, before the person can
+  // answer: Claude's own, a subagent's, a question's or a plan's. Counted
+  // then, and given back when a hook beneath answers in the person's place,
+  // so no dialog shows. The request and its answer go on as they came.
+  on('classic.PermissionRequest', async ($, e, next) => {
+    // First, before anything waits: the question's own call is already open.
+    if (e.tool_name === QUESTION_TOOL) questions.announce(e.agent_id)
+    const turnId = await startDialog($)
+    const answer = await next(e)
+    if (turnId !== undefined && isAnswered(answer)) await dropDialog($, turnId)
+
+    return answer
+  }).catch(($, e, next) => next(e))
+
+  // An MCP server's form, or its link to open, the same way.
+  on('classic.Elicitation', async ($, e, next) => {
+    const turnId = await startDialog($)
+    const answer = await next(e)
+    if (turnId !== undefined && isAnswered(answer)) await dropDialog($, turnId)
+
+    return answer
   }).catch(($, e, next) => next(e))
 
   on('turn.start', async ($, e, next) => {
@@ -1111,13 +1351,15 @@ export const register: Register = (on, options) => {
       !isFirstWeek && dailyLog !== undefined && challengeFor(dailyLog, today) === undefined
         ? dailyChallengeDimFor(today)
         : undefined
-    // A `/files`, `/clock` or `/call` bet placed between turns is this turn's.
+    // A `/files`, `/clock`, `/call` or `/ask` bet placed between turns is this turn's.
     const waitingFiles = await read($, pendingFilesBet)
     if (waitingFiles !== null) await update($, pendingFilesBet, () => null)
     const waitingClock = await read($, pendingClockBet)
     if (waitingClock !== null) await update($, pendingClockBet, () => null)
     const waitingCall = await read($, pendingCallBet)
     if (waitingCall !== null) await update($, pendingCallBet, () => null)
+    const waitingAsk = await read($, pendingAskBet)
+    if (waitingAsk !== null) await update($, pendingAskBet, () => null)
     // The betting window opens here and closes when the turn lands.
     await update($, open, () => ({
       turnId: e.turnId,
@@ -1130,6 +1372,7 @@ export const register: Register = (on, options) => {
       ...(waitingFiles === null ? {} : { filesBet: waitingFiles }),
       ...(waitingClock === null ? {} : { clockSaidMs: waitingClock }),
       ...(waitingCall === null ? {} : { callSaid: waitingCall }),
+      ...(waitingAsk === null ? {} : { askSaid: waitingAsk }),
     }))
     await update($, busy, () => true)
     // A new turn's own questions take over the band; the last verdict is
@@ -1187,6 +1430,9 @@ export const register: Register = (on, options) => {
     const clockBet = isThisTurn ? settleClockBet($, bet, e) : undefined
     // When the turn scores nothing, a `/clock` bet has already said so.
     const greenBet = isThisTurn ? settleCallBet($, bet, e, bet.clockSaidMs !== undefined) : undefined
+    // The same for `/ask`, when a `/clock` or a `/call` bet has said it.
+    const isInterruptLogged = bet.clockSaidMs !== undefined || bet.callSaid !== undefined
+    const askBet = isThisTurn ? settleAskBet($, bet, e, isInterruptLogged) : undefined
     const record: TurnRecord = {
       turnId: e.turnId,
       at: await $.clock.now(),
@@ -1208,6 +1454,7 @@ export const register: Register = (on, options) => {
       ...(filesBet === undefined ? {} : { filesBet }),
       ...(clockBet === undefined ? {} : { clockBet }),
       ...(greenBet === undefined ? {} : { greenBet }),
+      ...(askBet === undefined ? {} : { askBet }),
     }
     const before = await loadTurns($)
     // A failed read is not an empty history. Skip this turn's record — and

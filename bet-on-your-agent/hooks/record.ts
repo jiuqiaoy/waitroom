@@ -9,7 +9,7 @@
  * module's own read (`loadTurns` and `turnsToShow` in register.tsx).
  */
 
-import type { ClockBet, ExitColor, FilesBet, GreenBet, Rank, TurnRecord } from '../types'
+import type { AskBet, AskGuess, ClockBet, ExitColor, FilesBet, GreenBet, Rank, TurnRecord } from '../types'
 import type { CalibrationRow } from './bet'
 import { isCalibrating, report } from './bet'
 import { MAX_CLOCK_MS, MIN_CLOCK_MS } from './clock'
@@ -37,6 +37,12 @@ export type BetCall = {
    * interrupted turn.
    */
   green?: GreenBet
+  /**
+   * The turn's `/ask` bet (bet-ask) and how it came out; absent when there
+   * was none, and on an interrupted turn. The prompt is not here: that is
+   * `ask` on the turn itself.
+   */
+  ask?: AskBet
 }
 
 /**
@@ -112,11 +118,26 @@ const greenOf = (one: TurnRecord): GreenBet | undefined => {
   return { said, last, hit }
 }
 
+const isAskGuess = (value: unknown): value is AskGuess => value === 'need' || value === 'solo'
+
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0
+
+/** A copy of the stored `/ask` bet, or undefined when it is missing or not that shape. */
+const askOf = (one: TurnRecord): AskBet | undefined => {
+  const stored: unknown = one.askBet
+  if (typeof stored !== 'object' || stored === null) return undefined
+  const { said, asked, hit } = stored as Record<string, unknown>
+  if (!isAskGuess(said) || !isCount(asked) || typeof hit !== 'boolean') return undefined
+
+  return { said, asked, hit }
+}
+
 const callOf = (one: TurnRecord): BetCall => {
   const outcome = outcomeOf(one)
   const files = filesOf(one)
   const clock = clockOf(one)
   const green = greenOf(one)
+  const ask = askOf(one)
 
   return {
     turnId: one.turnId,
@@ -126,6 +147,7 @@ const callOf = (one: TurnRecord): BetCall => {
     ...(files === undefined ? {} : { files }),
     ...(clock === undefined ? {} : { clock }),
     ...(green === undefined ? {} : { green }),
+    ...(ask === undefined ? {} : { ask }),
   }
 }
 
