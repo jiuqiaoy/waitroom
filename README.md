@@ -11,7 +11,7 @@
 ## Install
 
 ```sh
-claude plugin marketplace add coindef/waitroom
+claude plugin marketplace add jiuqiaoy/waitroom
 claude plugin install bet-on-your-agent@waitroom
 ```
 

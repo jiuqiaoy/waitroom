@@ -1,7 +1,7 @@
 # Install
 
 ```sh
-claude plugin marketplace add coindef/waitroom
+claude plugin marketplace add jiuqiaoy/waitroom
 claude plugin install bet-on-your-agent@waitroom
 claude plugin install wait-breathe@waitroom
 claude plugin install wait-ship@waitroom
@@ -14,7 +14,7 @@ That installs bet-on-your-agent, wait-breathe, and wait-ship.
 You can also install the three-room bundle in one step (bet-on-your-agent, wait-ship, and wait-breathe):
 
 ```sh
-claude plugin marketplace add coindef/waitroom && claude plugin install waitroom@waitroom
+claude plugin marketplace add jiuqiaoy/waitroom && claude plugin install waitroom@waitroom
 ```
 
 Core room on its own install (not in the three-room bundle):
@@ -91,11 +91,11 @@ complaint and then shows it as `failed to load`; see
 **wait-anchor needs 2.1.318 or later.**
 
 The one-liner adds the marketplace from its repository path,
-`coindef/waitroom`. From then on the marketplace goes by its name,
+`jiuqiaoy/waitroom`. From then on the marketplace goes by its name,
 **`waitroom`**, the part after the `@`. `waitroom@waitroom` is the three-room
 bundle (bet-on-your-agent, wait-ship, wait-breathe).
 
-You may also see `/plugin install waitroom --marketplace coindef/waitroom`.
+You may also see `/plugin install waitroom --marketplace jiuqiaoy/waitroom`.
 It works once. Sent again, it answers `Plugin "waitroom" not found in any
 marketplace`, because by then `--marketplace` wants the name `waitroom`, not
 the repository path. The commands above have no such trap.
@@ -166,7 +166,7 @@ then install again:
 
 ```
 /plugin marketplace remove wait-mods
-/plugin marketplace add coindef/waitroom
+/plugin marketplace add jiuqiaoy/waitroom
 /plugin install waitroom@waitroom
 ```
 
