@@ -5,7 +5,7 @@ One flashcard from your own deck, every time you wait on Claude.
 The question shows while Claude works. The answer shows when the turn ends. You write the cards. This mod reads them and never writes them.
 
 ```sh
-claude plugin marketplace add coindef/waitroom
+claude plugin marketplace add jiuqiaoy/waitroom
 claude plugin install wait-cards@waitroom
 ```
 

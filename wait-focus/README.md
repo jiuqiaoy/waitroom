@@ -5,7 +5,7 @@ Did Claude touch auth? Name up to three paths. When the turn ends, the status li
 It reports. It never blocks an edit.
 
 ```sh
-claude plugin marketplace add coindef/waitroom
+claude plugin marketplace add jiuqiaoy/waitroom
 claude plugin install wait-focus@waitroom
 ```
 

@@ -7,7 +7,7 @@ token. **wait-secret shows what in
 it looks like a secret.** Local only. It only warns.
 
 ```
-/plugin marketplace add coindef/waitroom
+/plugin marketplace add jiuqiaoy/waitroom
 ```
 ```
 /plugin install wait-secret@waitroom

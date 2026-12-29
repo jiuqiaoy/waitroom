@@ -7,7 +7,7 @@ on this machine when a turn ends, or when a permission confirm is waiting.
 Local only. Sound stays off until you turn it on.
 
 ```
-/plugin marketplace add coindef/waitroom
+/plugin marketplace add jiuqiaoy/waitroom
 ```
 ```
 /plugin install wait-ping@waitroom

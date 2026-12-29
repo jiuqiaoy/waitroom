@@ -11,7 +11,7 @@ runs, the row above the prompt asks you how it will go. Afterwards it tells you
 how calibrated you were.
 
 ```
-/plugin marketplace add coindef/waitroom
+/plugin marketplace add jiuqiaoy/waitroom
 ```
 ```
 /plugin install bet-on-your-agent@waitroom
@@ -376,7 +376,7 @@ marketplace add <folder>`), the hooks run from that folder, and the plugin
 can't tell which store file is its own. It leaves a store file that is 0 bytes
 or can't be read as it is, and every turn shows `couldn't save that turn` until
 you fix or delete that file by hand. Installed from GitHub
-(`coindef/waitroom`), the plugin repairs that file itself.
+(`jiuqiaoy/waitroom`), the plugin repairs that file itself.
 
 `/call` knows a command was refused before it ran by the words Claude Code
 uses for it: you said no at the permission prompt, a permission rule blocked

@@ -9,7 +9,7 @@ Installing it installs:
 - [wait-breathe](../wait-breathe)
 
 ```sh
-claude plugin marketplace add coindef/waitroom && claude plugin install waitroom@waitroom
+claude plugin marketplace add jiuqiaoy/waitroom && claude plugin install waitroom@waitroom
 ```
 
 That installs the three rooms above. The first interactive session logs one short tip in the transcript — the three rooms, that wait-breathe stays off until `/breathe`, and the optional wait-ping install — and does not log it again; there is no pane or row for it.
@@ -65,7 +65,7 @@ A turn under 30 seconds ends quietly. Sound stays off until you turn it on. [Wha
 At the Claude Code prompt, send these as two messages:
 
 ```
-/plugin marketplace add coindef/waitroom
+/plugin marketplace add jiuqiaoy/waitroom
 ```
 ```
 /plugin install waitroom@waitroom

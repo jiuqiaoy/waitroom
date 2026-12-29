@@ -3,7 +3,7 @@
 The oldest TODO or FIXME in your repo, every time you wait on Claude. If a local branch is already merged into the default branch, its name shows too, and a delete command is suggested after the turn. This mod never runs that command, and it never edits the repo.
 
 ```sh
-claude plugin marketplace add coindef/waitroom
+claude plugin marketplace add jiuqiaoy/waitroom
 claude plugin install wait-chore@waitroom
 ```
 

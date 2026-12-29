@@ -3,7 +3,7 @@
 Guess a five-letter word from your own repo while Claude works. You get six tries. Each guess marks every letter: right spot, in the word but elsewhere, or not in the word.
 
 ```sh
-claude plugin marketplace add coindef/waitroom
+claude plugin marketplace add jiuqiaoy/waitroom
 claude plugin install wait-word@waitroom
 ```
 

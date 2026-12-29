@@ -11,7 +11,7 @@ commit message, the PR description, the changelog entry — the moment the
 turn lands, so you can review them before you ship.
 
 ```
-/plugin marketplace add coindef/waitroom
+/plugin marketplace add jiuqiaoy/waitroom
 ```
 ```
 /plugin install wait-ship@waitroom

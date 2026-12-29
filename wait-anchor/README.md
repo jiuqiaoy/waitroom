@@ -5,7 +5,7 @@ Leave a note for future you.
 A goal, and what to check when you come back. You set it. Nothing here writes a summary, reads the transcript, or calls a model.
 
 ```sh
-claude plugin marketplace add coindef/waitroom
+claude plugin marketplace add jiuqiaoy/waitroom
 claude plugin install wait-anchor@waitroom
 ```
 
